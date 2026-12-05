@@ -54,7 +54,7 @@ main() {
             ;;
     esac
     echo
-    echo "Next: bia doctor"
+    echo "Next: bia setup"
 }
 
 fail() {

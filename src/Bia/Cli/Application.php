@@ -81,7 +81,7 @@ use Crab\HttpClient\Client;
  */
 final class Application
 {
-    public const VERSION = '0.1.11';
+    public const VERSION = '0.1.12';
 
     /**
      * @param list<string> $arguments
@@ -103,6 +103,9 @@ final class Application
             $command = $words[0] ?? '';
             if ($command === 'doctor') {
                 return self::doctor();
+            }
+            if ($command === 'setup') {
+                return self::setup();
             }
             if ($command === 'update') {
                 return self::update();
@@ -162,6 +165,7 @@ final class Application
               bia ask [options] <prompt>
               bia resume [session-id] [prompt]
               bia join <code> [relay-url ...]
+              bia setup
               bia doctor
               bia config [--json]
               bia sessions
@@ -205,6 +209,24 @@ final class Application
               ~/.bia, or $BIA_HOME     (config.php, AGENTS.md, mcp.json,
                                         plugins/, bia.sqlite, cache/)
             TEXT . PHP_EOL);
+    }
+
+    /**
+     * `bia setup`: the model, its provider and key, asked for in a few
+     * questions and checked with one word.
+     */
+    private static function setup(): int
+    {
+        if (!self::isTty(STDIN)) {
+            throw new \RuntimeException('bia setup asks questions: run it in a terminal.');
+        }
+        Style::enable(self::isTty(STDOUT) && getenv('NO_COLOR') === false);
+        $http = new Client();
+        $doctor = new Doctor(
+            static fn (Config $config): Model => self::model($config, $http),
+            static fn (Config $config): array => ['manager' => null, 'untrusted' => null, 'errors' => []],
+        );
+        return (new Setup($doctor->model(...)))->run();
     }
 
     private static function doctor(): int

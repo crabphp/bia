@@ -131,13 +131,16 @@ bia doctor
 
 ## Quick start
 
-Write your global config, `~/.bia/config.php`:
+Pick the model Bia talks to, in a few questions: a provider (OpenAI,
+Anthropic, OpenRouter or any OpenAI-compatible server), its key and a model.
+Bia keeps them in `~/.bia/config.php` and checks the model answers:
 
 ```sh
-bia init --global
+bia setup
 ```
 
-Then set your provider's key and the model in it:
+Or write the config yourself: `bia init --global` makes it, and in it you
+set your provider's key and the model:
 
 ```php
 'providers' => [
@@ -175,6 +178,7 @@ bia ask [options] <prompt>          The same, explicitly
 bia resume [session-id] [prompt]    Continue a session; without an id, pick one
 bia join <code> [relay-url ...]     Open Bia and join a shared session directly
 bia fork <session-id>               Start a new session from another's latest point
+bia setup                           Pick the model: a provider, its key, a model
 bia sessions [--json]               List recent sessions
 bia models [--json]                 List every model of your providers, as /model does
 bia export <session-id>             Write a session as JSONL

@@ -41,6 +41,17 @@ final class Doctor
         private readonly mixed $out = STDOUT,
     ) {}
 
+    /**
+     * Asks a config's model for one word, as `doctor` does.
+     *
+     * @return array{ok: bool, text: string, fix: string} How it went: "gpt-5 · answered in 1.2 s", or why not.
+     */
+    public function model(Config $config): array
+    {
+        [$mark, , $text, $fix] = Loop::run(fn (Cancellation $cancellation): array => $this->ask('model', $config, $cancellation));
+        return ['ok' => $mark === '✓', 'text' => $text, 'fix' => $fix];
+    }
+
     public function run(): int
     {
         $this->requirements();

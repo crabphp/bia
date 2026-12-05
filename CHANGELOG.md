@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.12 (2026-12-05)
+
+- `bia setup` asks for the model in a few questions, a provider (OpenAI,
+  Anthropic, OpenRouter, or any OpenAI-compatible server), its key, typed
+  unseen, and a model, keeps them in your config, and checks the model
+  answers. One that already answers is kept unless you say otherwise.
 - `bia --stdio` holds a conversation for another program to drive, as a
   chat gateway or an editor: JSON lines in (`message`, `answer`, `cancel`),
   the `--json` events out with `ready`, `question`, `stopped`, `error` and

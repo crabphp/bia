@@ -276,4 +276,27 @@ final class Terminal
         $this->columns = $columns > 0 ? $columns : max(20, (int) (getenv('COLUMNS') ?: 80));
         $this->rows = $rows > 0 ? $rows : max(10, (int) (getenv('LINES') ?: 24));
     }
+
+    /**
+     * Runs a read with the terminal's echo off, as for a key typed in:
+     * what is typed is not shown. Echo comes back however the read ends.
+     *
+     * @template T
+     * @param \Closure(): T $read
+     * @return T
+     */
+    public static function unechoed(\Closure $read): mixed
+    {
+        $saved = trim((string) shell_exec('stty -g < /dev/tty 2>/dev/null'));
+        if ($saved !== '') {
+            shell_exec('stty -echo < /dev/tty 2>/dev/null');
+        }
+        try {
+            return $read();
+        } finally {
+            if ($saved !== '') {
+                shell_exec('stty ' . escapeshellarg($saved) . ' < /dev/tty 2>/dev/null');
+            }
+        }
+    }
 }
