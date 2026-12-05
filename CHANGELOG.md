@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `telegram.token` is no longer one of Bia's secrets: biabot keeps its
+  settings in a file of its own. (0.1.12 said it was kept out of command
+  output; Bia's secrets are kept out of the environment of the commands
+  it runs, not out of what they print.)
+
 ## 0.1.12 (2026-12-05)
 
 - `bia setup` asks for the model in a few questions, a provider (OpenAI,

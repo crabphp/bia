@@ -169,8 +169,7 @@ final readonly class Config
      */
     public function secrets(): array
     {
-        // A gateway's bot token too: whoever has it reads and sends the owner's messages.
-        $secrets = [(string) ($this->get('model.api_key') ?? ''), (string) ($this->get('telegram.token') ?? '')];
+        $secrets = [(string) ($this->get('model.api_key') ?? '')];
         foreach ($this->providers() as $provider) {
             $secrets[] = (string) ($provider['api_key'] ?? '');
         }

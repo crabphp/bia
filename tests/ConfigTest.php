@@ -59,7 +59,7 @@ final class ConfigTest extends TestCase
 
     public function testSecretsIncludeTheModelAndEveryProviderKey(): void
     {
-        $this->global("<?php return ['providers' => ['tda' => ['base_url' => 'http://tda/v1', 'api_key' => 'tda-key']], 'telegram' => ['token' => '123:bot-token']];");
+        $this->global("<?php return ['providers' => ['tda' => ['base_url' => 'http://tda/v1', 'api_key' => 'tda-key']]];");
         putenv('OPENAI_API_KEY=openai-key');
         putenv('ANTHROPIC_API_KEY=anthropic-key');
         try {
@@ -67,7 +67,6 @@ final class ConfigTest extends TestCase
             self::assertContains('openai-key', $secrets);
             self::assertContains('anthropic-key', $secrets);
             self::assertContains('tda-key', $secrets);
-            self::assertContains('123:bot-token', $secrets, 'A gateway token is kept out of command output as model keys are.');
         } finally {
             putenv('OPENAI_API_KEY');
             putenv('ANTHROPIC_API_KEY');
