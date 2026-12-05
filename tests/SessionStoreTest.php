@@ -175,6 +175,57 @@ final class SessionStoreTest extends TestCase
         self::assertTrue($store->saveTitle($id, 'Name an existing session', $entry->id));
     }
 
+    public function testOneProcessAtATimeHoldsASession(): void
+    {
+        $path = $this->path();
+        $store = new SqliteStore($path, static fn (int $pid, int $at): bool => true);
+        $id = $store->create('/workspace', 'fake');
+        $store->lease($id);
+        $store->lease($id); // the same process again: counted, not refused
+        $store->release($id);
+        $other = new \PDO('sqlite:' . $path);
+        self::assertSame(1, (int) $other->query('SELECT COUNT(*) FROM session_leases')->fetchColumn(), 'Still held after one of two releases.');
+        $store->release($id);
+        self::assertSame(0, (int) $other->query('SELECT COUNT(*) FROM session_leases')->fetchColumn());
+
+        // Another process holds it.
+        $other->prepare('INSERT INTO session_leases (session_id, pid, at) VALUES (?, ?, ?)')->execute([$id, 999_999, time()]);
+        try {
+            $store->lease($id);
+            self::fail('A session another Bia works on is refused.');
+        } catch (\Bia\Session\SessionBusy $busy) {
+            self::assertSame(999_999, $busy->pid);
+        }
+        $store->release($id); // not ours: nothing changes
+        self::assertSame(1, (int) $other->query('SELECT COUNT(*) FROM session_leases')->fetchColumn());
+
+        // That process is gone, as after a crash: its lease is taken over.
+        $free = new SqliteStore($path, static fn (int $pid, int $at): bool => false);
+        $free->lease($id);
+        self::assertSame((int) getmypid(), (int) $other->query('SELECT pid FROM session_leases')->fetchColumn());
+        $free->release($id);
+    }
+
+    public function testAnAgentHoldsTheSessionWhileItWorksAndLetsGoAfter(): void
+    {
+        $path = $this->path();
+        $store = new SqliteStore($path, static fn (int $pid, int $at): bool => true);
+        $id = $store->create('/workspace', 'fake');
+        $agent = new \Bia\Agent\Agent(new LeaseCheckingModel($path), 'fake', new \Bia\Tool\Registry(), $store, new \Bia\Terminal\Quiet(), '/workspace', leases: $store);
+        self::assertSame('held', $agent->run($id, 'hello')->text, 'The lease is held while the model answers.');
+        $other = new \PDO('sqlite:' . $path);
+        self::assertSame(0, (int) $other->query('SELECT COUNT(*) FROM session_leases')->fetchColumn(), 'And given up once the turn is done.');
+
+        $other->prepare('INSERT INTO session_leases (session_id, pid, at) VALUES (?, ?, ?)')->execute([$id, 999_999, time()]);
+        $before = count($store->path($id));
+        try {
+            $agent->run($id, 'again');
+            self::fail('A busy session is not run.');
+        } catch (\Bia\Session\SessionBusy) {
+            self::assertCount($before, $store->path($id), 'Nothing is written to a session another Bia holds.');
+        }
+    }
+
     private function path(): string
     {
         return sys_get_temp_dir() . '/bia-session-' . bin2hex(random_bytes(4)) . '.sqlite';
@@ -217,5 +268,19 @@ final class SessionStoreTest extends TestCase
         $days = implode('', array_slice($map, 1, 7));
         self::assertSame(1, substr_count($days, '█'), 'The busiest day, darkest.');
         self::assertSame(1, substr_count($days, '░'), 'One request against eight, lightest.');
+    }
+}
+
+/**
+ * Answers "held" when its own process holds a lease on the session it is asked about.
+ */
+final class LeaseCheckingModel implements \Bia\Contracts\Model
+{
+    public function __construct(private readonly string $path) {}
+
+    public function stream(\Bia\Contracts\ModelRequest $request, callable $emit, ?\Crab\Engine\Async\Cancellation $cancellation = null): \Bia\Contracts\ModelResult
+    {
+        $pid = (new \PDO('sqlite:' . $this->path))->query('SELECT pid FROM session_leases')->fetchColumn();
+        return new \Bia\Contracts\ModelResult((int) $pid === (int) getmypid() ? 'held' : 'free');
     }
 }

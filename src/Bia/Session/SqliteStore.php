@@ -9,6 +9,7 @@ use Bia\Contracts\ExecutionStore;
 use Bia\Contracts\Pruning;
 use Bia\Contracts\Entry;
 use Bia\Contracts\Message;
+use Bia\Contracts\SessionLeases;
 use Bia\Contracts\SessionStore;
 use Bia\Contracts\ToolCall;
 use Bia\Contracts\ToolExecution;
@@ -19,12 +20,21 @@ use Bia\Contracts\ToolResult;
  * pointing at its parent, and a head per session. It opens and migrates
  * lazily, so commands such as `bia --help` never touch the database.
  */
-final class SqliteStore implements SessionStore, ExecutionStore
+final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
 {
     private ?\PDO $pdo = null;
     private ?\PDOStatement $recordStatement = null;
+    /** @var array<string, int> The sessions this process holds, and how many times over. */
+    private array $leased = [];
 
-    public function __construct(private readonly string $path) {}
+    /**
+     * @param (\Closure(int, int): bool)|null $alive Whether the process holding a lease since a time
+     *        still runs; the system is asked when none is given.
+     */
+    public function __construct(
+        private readonly string $path,
+        private readonly ?\Closure $alive = null,
+    ) {}
 
     public function create(string $workspace, string $model, ?string $id = null, ?int $fromEntry = null): string
     {
@@ -296,6 +306,65 @@ final class SqliteStore implements SessionStore, ExecutionStore
         $this->open()->prepare('UPDATE tool_executions SET recorded = 1 WHERE id = ?')->execute([$executionId]);
     }
 
+    public function lease(string $sessionId): void
+    {
+        if (isset($this->leased[$sessionId])) {
+            $this->leased[$sessionId]++;
+            return;
+        }
+        $pdo = $this->open();
+        $pid = (int) getmypid();
+        $pdo->exec('BEGIN IMMEDIATE');
+        try {
+            $held = $pdo->prepare('SELECT pid, at FROM session_leases WHERE session_id = ?');
+            $held->execute([$sessionId]);
+            $row = $held->fetch();
+            $holder = is_array($row) ? (int) $row['pid'] : null;
+            if ($holder !== null && $holder !== $pid && $this->running($holder, (int) $row['at'])) {
+                throw new SessionBusy($holder);
+            }
+            $pdo->prepare('INSERT OR REPLACE INTO session_leases (session_id, pid, at) VALUES (?, ?, ?)')->execute([$sessionId, $pid, time()]);
+            $pdo->exec('COMMIT');
+        } catch (\Throwable $error) {
+            $pdo->exec('ROLLBACK');
+            throw $error;
+        }
+        $this->leased[$sessionId] = 1;
+    }
+
+    public function release(string $sessionId): void
+    {
+        if (!isset($this->leased[$sessionId])) {
+            return;
+        }
+        if (--$this->leased[$sessionId] > 0) {
+            return;
+        }
+        unset($this->leased[$sessionId]);
+        $this->open()->prepare('DELETE FROM session_leases WHERE session_id = ? AND pid = ?')->execute([$sessionId, (int) getmypid()]);
+    }
+
+    /**
+     * Whether the process holding a lease still runs. A crashed Bia leaves
+     * its lease behind: on Linux it is a process whose command no longer
+     * names Bia (its number may have been given to another); elsewhere one
+     * that no longer exists, or, with no way to tell, a lease six hours old.
+     */
+    private function running(int $pid, int $at): bool
+    {
+        if ($this->alive !== null) {
+            return ($this->alive)($pid, $at);
+        }
+        if (is_dir('/proc/self')) {
+            $command = @file_get_contents("/proc/{$pid}/cmdline");
+            return is_string($command) && str_contains($command, 'bia');
+        }
+        if (function_exists('posix_kill')) {
+            return posix_kill($pid, 0) || posix_get_last_error() === 1; // EPERM: it runs, as another user
+        }
+        return time() - $at < 6 * 3600;
+    }
+
     public function close(): void
     {
         $this->pdo = null;
@@ -322,6 +391,7 @@ final class SqliteStore implements SessionStore, ExecutionStore
         $this->migrateRecap($pdo);
         $this->migrateExecutions($pdo);
         $this->migrateTitle($pdo);
+        $this->migrateLeases($pdo);
         $pdo->prepare('DELETE FROM requests WHERE at < ?')->execute([time() - self::USAGE_DAYS * 86400]);
         return $this->pdo = $pdo;
     }
@@ -396,6 +466,25 @@ final class SqliteStore implements SessionStore, ExecutionStore
             if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 6) {
                 $pdo->exec('ALTER TABLE sessions ADD COLUMN title TEXT');
                 $pdo->exec('PRAGMA user_version = 6');
+            }
+            $pdo->exec('COMMIT');
+        } catch (\Throwable $error) {
+            $pdo->exec('ROLLBACK');
+            throw $error;
+        }
+    }
+
+    /** Version 7: which process works on a session now. */
+    private function migrateLeases(\PDO $pdo): void
+    {
+        if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() >= 7) {
+            return;
+        }
+        $pdo->exec('BEGIN IMMEDIATE');
+        try {
+            if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 7) {
+                $pdo->exec('CREATE TABLE IF NOT EXISTS session_leases (session_id TEXT PRIMARY KEY, pid INTEGER NOT NULL, at INTEGER NOT NULL)');
+                $pdo->exec('PRAGMA user_version = 7');
             }
             $pdo->exec('COMMIT');
         } catch (\Throwable $error) {

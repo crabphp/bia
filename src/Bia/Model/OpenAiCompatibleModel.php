@@ -37,6 +37,8 @@ final readonly class OpenAiCompatibleModel implements Model
         private ?float $idleTimeout = 120.0,
         private bool $streamUsage = true,
         private string $wireApi = self::CHAT,
+        // The provider's own web search, offered to the model beside Bia's tools: Responses only.
+        private bool $webSearch = false,
     ) {
         if ($this->apiKey === '') {
             throw new \InvalidArgumentException('An API key is required for the model provider.');
@@ -64,7 +66,7 @@ final readonly class OpenAiCompatibleModel implements Model
         ?Cancellation $cancellation = null,
     ): ModelResult {
         $payload = $this->wireApi === self::RESPONSES
-            ? self::responsesPayload($request, $this->defaultModel)
+            ? self::responsesPayload($request, $this->defaultModel, $this->webSearch)
             : [
                 'model' => $request->model !== '' ? $request->model : $this->defaultModel,
                 'messages' => self::messages($request->messages, $request->reasoning),
@@ -199,7 +201,7 @@ final readonly class OpenAiCompatibleModel implements Model
      *
      * @return array<string, mixed>
      */
-    private static function responsesPayload(ModelRequest $request, string $defaultModel): array
+    private static function responsesPayload(ModelRequest $request, string $defaultModel, bool $webSearch = false): array
     {
         $payload = [
             'model' => $request->model !== '' ? $request->model : $defaultModel,
@@ -226,6 +228,10 @@ final readonly class OpenAiCompatibleModel implements Model
                     'parameters' => $function['parameters'],
                 ];
             }, $request->tools);
+        }
+        if ($webSearch) {
+            // Searching and opening pages happen at the provider, within the one request.
+            $payload['tools'] = [...($payload['tools'] ?? []), ['type' => 'web_search']];
         }
         foreach ($request->options as $key => $value) {
             if ($key === 'reasoning_effort') {
@@ -330,6 +336,11 @@ final readonly class OpenAiCompatibleModel implements Model
         if ($usage !== []) {
             $emit(ModelEvent::usage($usage));
         }
+        foreach (self::responsesOutput($body) as $item) {
+            if (($web = self::webAction($item)) !== null) {
+                $emit(ModelEvent::web($web));
+            }
+        }
         $toolCalls = self::responsesToolCalls($body);
         foreach ($toolCalls as $toolCall) {
             $emit(ModelEvent::toolCall($toolCall->toArray()));
@@ -423,6 +434,9 @@ final readonly class OpenAiCompatibleModel implements Model
             }
             if ($type === 'response.output_item.done' && is_array($data['item'] ?? null)) {
                 self::collectResponsesItems([$data['item']], $outputItems);
+                if (($web = self::webAction($data['item'])) !== null) {
+                    $emit(ModelEvent::web($web));
+                }
             }
             if (isset($data['usage']) && is_array($data['usage'])) {
                 $usage = self::usage($data['usage']);
@@ -451,6 +465,27 @@ final readonly class OpenAiCompatibleModel implements Model
             $raw['_bia_responses_output'] = array_values($outputItems);
         }
         return new ModelResult($text, $finishReason, $usage, $toolCalls, $raw, $reasoning, reasoningField: $field);
+    }
+
+    /**
+     * What a web search output item did, or null when the item is another kind.
+     *
+     * @param array<string, mixed> $item
+     * @return array{action: string, query?: string, url?: string}|null
+     */
+    private static function webAction(array $item): ?array
+    {
+        if (($item['type'] ?? '') !== 'web_search_call') {
+            return null;
+        }
+        $action = is_array($item['action'] ?? null) ? $item['action'] : [];
+        $type = is_string($action['type'] ?? null) ? $action['type'] : 'search';
+        $query = $action['query'] ?? (is_array($action['queries'] ?? null) ? ($action['queries'][0] ?? null) : null) ?? $action['pattern'] ?? null;
+        return array_filter([
+            'action' => $type,
+            'query' => is_string($query) ? $query : null,
+            'url' => is_string($action['url'] ?? null) ? $action['url'] : null,
+        ], static fn (?string $value): bool => $value !== null && $value !== '');
     }
 
     /**

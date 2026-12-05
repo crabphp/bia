@@ -176,6 +176,7 @@ bia resume [session-id] [prompt]    Continue a session; without an id, pick one
 bia join <code> [relay-url ...]     Open Bia and join a shared session directly
 bia fork <session-id>               Start a new session from another's latest point
 bia sessions [--json]               List recent sessions
+bia models [--json]                 List every model of your providers, as /model does
 bia export <session-id>             Write a session as JSONL
 bia config [--json]                 Show the merged configuration, secrets redacted
 bia doctor                          Check PHP, tools, the model and MCP servers
@@ -203,6 +204,8 @@ chat message.
 | `--resume ID` | Continue a session (same as `bia resume ID`) |
 | `--yes` | Approve tools whose permission is `ask` |
 | `--json` | Emit JSONL events on standard output |
+| `--stdio` | Converse over JSON lines, for a program to drive (see below) |
+| `--mcp-config FILE` | More MCP servers for this run, in `mcp.json`'s format: a gateway's own tools |
 | `--version`, `--help` | |
 
 ### A conversation
@@ -375,6 +378,38 @@ Event types:
 
 Without a terminal on standard input, Bia cannot ask questions, so a tool
 whose permission is `ask` is declined unless `--yes` is given.
+
+### Driving Bia from a program
+
+`bia --stdio` is a conversation for another program, a chat gateway or an
+editor: the conversation a terminal has, with its plugins, MCP servers,
+memory and subagents, over JSON lines. Run it in the folder Bia should work
+in; `--resume ID` continues a session.
+
+In, an object a line:
+
+| Line | Does |
+|---|---|
+| `{"type":"message","text":"…","images":["/path/photo.jpg"]}` | A turn; while one runs, it steers it, and while a question waits, it answers it. `images` is optional: PNG, JPEG, GIF or WebP files, kept where they are |
+| `{"type":"answer","text":"…"}` | Answers the question waiting |
+| `{"type":"cancel"}` | Stops the running turn |
+
+Out, the events of `--json`, and:
+
+| Type | Meaning |
+|---|---|
+| `ready` | Started: `session` (null until the first message), `model`, `effort`, `workspace`, `version` |
+| `question` | The model asks: `id`, `text`, `choices` (`label`, `detail`); waits `tools.ask_timeout` seconds |
+| `answered` | The question `id` is no longer waiting |
+| `stopped` | The turn was cancelled |
+| `error` | The turn failed: `message`; the conversation goes on |
+| `turn` | A turn starts |
+| `idle` | Nothing runs or waits any more |
+| `title` | The session was named: `session`, `title` |
+
+The end of the input ends it, after the turn running then. One Bia at a time
+works on a session: another continuing it meanwhile gets an `error` saying
+it is in use.
 
 ## Tools
 
@@ -678,6 +713,19 @@ Responses provider. `--base-url`, `--api-key`,
 names no provider stays part of the model name, so `meta/llama-4` on
 OpenRouter works as before. A project's `.agents/bia.json` may pick a
 provider's model but never define or change a provider.
+
+### Web search
+
+A Responses API provider may search the web itself, as OpenAI's does: set
+`web_search` on it, and the model searches and opens pages within its
+reply, with no key or tool of Bia's. What it did shows among the reads,
+`Searched the web for "…"` and `Opened php.net/downloads`.
+
+```php
+'providers' => [
+    'openai' => ['wire_api' => 'responses', 'web_search' => true],
+],
+```
 
 ### Fallback
 

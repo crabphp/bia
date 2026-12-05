@@ -46,6 +46,18 @@ final readonly class ModelEvent
     }
 
     /**
+     * The provider searched the web or opened a page, as its built-in web
+     * search does: `action` (search, open_page, find_in_page), and `query`
+     * or `url`.
+     *
+     * @param array{action: string, query?: string, url?: string} $data
+     */
+    public static function web(array $data): self
+    {
+        return new self('web_search', data: $data);
+    }
+
+    /**
      * @param array<string, mixed> $data
      */
     public static function completed(array $data = []): self

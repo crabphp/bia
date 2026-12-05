@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- `bia --stdio` holds a conversation for another program to drive, as a
+  chat gateway or an editor: JSON lines in (`message`, `answer`, `cancel`),
+  the `--json` events out with `ready`, `question`, `stopped`, `error` and
+  `idle`. A message may carry images, by their paths. It is the terminal's conversation without the screen: plugins,
+  MCP servers, memory, subagents, naming, and messages that steer a turn.
+- `bia models` lists every model of your providers, as `/model` does;
+  `--json` adds the model in use, its effort and the efforts there are.
+- `--mcp-config FILE` gives Bia more MCP servers for one run, in
+  `mcp.json`'s format, as a gateway gives it tools of its own.
+- One Bia at a time works on a session. Another that continues it
+  meanwhile, from a terminal or a gateway, is told it is in use rather
+  than interleaving with it; a crashed Bia's hold is taken over.
+- `telegram.token` in your config is kept out of command output, as model
+  keys are.
+- `web_search` on a Responses API provider (or `model.web_search`) lets the
+  model search the web and open pages itself, with the provider's own
+  search: no key, no tool of Bia's. Its searches and pages show among the
+  reads, and count in a turn's summary.
+
 ## 0.1.11 (2026-11-26)
 
 - A command still running two seconds after you steer Bia goes on in the

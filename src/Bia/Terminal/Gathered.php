@@ -9,7 +9,7 @@ use Bia\Contracts\ToolResult;
 use Bia\Tui\Style;
 
 /**
- * Reads, listings and searches in a row, shown as one block, as Codex
+ * Reads, listings and searches in a row, the web's too, shown as one block, as Codex
  * does: "• Explored", then what was read, listed and searched, a line for
  * each kind. Opened, each call with its whole output. Anything else (a
  * command, an edit, a failure) is a row of its own.
@@ -21,6 +21,7 @@ final class Gathered
         'read_file' => 'Read',
         'list_files' => 'Listed',
         'search' => 'Searched',
+        'web_search' => 'Searched the web',
     ];
 
     /** Lines of what was explored, closed, before the rest is counted. */
@@ -59,6 +60,7 @@ final class Gathered
             $kinds[$call->name][] = match ($call->name) {
                 'read_file' => basename((string) ($arguments['path'] ?? '')),
                 'list_files' => (string) ($arguments['path'] ?? '.'),
+                'web_search' => TuiRenderer::web($arguments),
                 default => self::search($arguments),
             };
         }
@@ -69,6 +71,10 @@ final class Gathered
                 foreach ($subjects as $subject) {
                     $rows[] = 'Searched ' . $subject;
                 }
+                continue;
+            }
+            if ($name === 'web_search') {
+                array_push($rows, ...$subjects); // each says what it did
                 continue;
             }
             $rows[] = self::VERBS[$name] . ' ' . self::names($subjects);

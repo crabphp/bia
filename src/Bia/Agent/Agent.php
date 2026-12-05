@@ -13,6 +13,7 @@ use Bia\Contracts\Model;
 use Bia\Contracts\ModelRequest;
 use Bia\Contracts\ModelResult;
 use Bia\Contracts\Renderer;
+use Bia\Contracts\SessionLeases;
 use Bia\Contracts\SessionStore;
 use Bia\Contracts\ToolCall;
 use Bia\Contracts\ToolContext;
@@ -89,6 +90,7 @@ final readonly class Agent
         /** @var (\Closure(string): ?string)|null What a user's message asks beyond its words: sent with it, never shown. */
         private ?\Closure $remind = null,
         private ?Title $title = null,
+        private ?SessionLeases $leases = null,
     ) {
         if ($this->maxOutputBytes < 1024 || $this->maxOutputLines < 10) {
             throw new \InvalidArgumentException('An agent needs room for tool output.');
@@ -105,12 +107,14 @@ final readonly class Agent
      */
     public function run(string $sessionId, string $prompt, string $system = '', ?Cancellation $cancellation = null, ?\Closure $steer = null, array $images = [], bool $inheritImages = true, ?\Closure $steered = null): ModelResult
     {
-        $entries = $this->sessions->path($sessionId);
-        $this->recoverExecutions($sessionId, $entries);
-        // How long the conversation rested before this prompt: past the cache's life, compacting is nearly free.
-        $idle = $this->compactor?->idle($entries) ?? 0.0;
-        $entries[] = $this->sessions->append($sessionId, $this->user(self::clean($prompt), $images, $inheritImages));
-        return $this->loop($sessionId, $entries, $idle, $system, $cancellation, $steer, $images, continued: false, steered: $steered);
+        return $this->leased($sessionId, function () use ($sessionId, $prompt, $system, $cancellation, $steer, $images, $inheritImages, $steered): ModelResult {
+            $entries = $this->sessions->path($sessionId);
+            $this->recoverExecutions($sessionId, $entries);
+            // How long the conversation rested before this prompt: past the cache's life, compacting is nearly free.
+            $idle = $this->compactor?->idle($entries) ?? 0.0;
+            $entries[] = $this->sessions->append($sessionId, $this->user(self::clean($prompt), $images, $inheritImages));
+            return $this->loop($sessionId, $entries, $idle, $system, $cancellation, $steer, $images, continued: false, steered: $steered);
+        });
     }
 
     /**
@@ -123,9 +127,32 @@ final readonly class Agent
      */
     public function resume(string $sessionId, string $system = '', ?Cancellation $cancellation = null, ?\Closure $steer = null, ?\Closure $steered = null): ModelResult
     {
-        $entries = $this->sessions->path($sessionId);
-        $idle = $this->compactor?->idle($entries) ?? 0.0;
-        return $this->loop($sessionId, $entries, $idle, $system, $cancellation, $steer, [], continued: true, steered: $steered);
+        return $this->leased($sessionId, function () use ($sessionId, $system, $cancellation, $steer, $steered): ModelResult {
+            $entries = $this->sessions->path($sessionId);
+            $idle = $this->compactor?->idle($entries) ?? 0.0;
+            return $this->loop($sessionId, $entries, $idle, $system, $cancellation, $steer, [], continued: true, steered: $steered);
+        });
+    }
+
+    /**
+     * Runs work that writes to the session while holding it, so another Bia
+     * on the same session waits its turn rather than interleaving with it.
+     *
+     * @template T
+     * @param \Closure(): T $work
+     * @return T
+     */
+    private function leased(string $sessionId, \Closure $work): mixed
+    {
+        if ($this->leases === null) {
+            return $work();
+        }
+        $this->leases->lease($sessionId);
+        try {
+            return $work();
+        } finally {
+            $this->leases->release($sessionId);
+        }
     }
 
     /**
@@ -419,10 +446,12 @@ final readonly class Agent
         if ($this->compactor === null) {
             return null;
         }
-        $context = Context::build($this->sessions->path($sessionId));
-        $entry = $this->compactEntries($sessionId, $context, $this->compactor->tokens($context, '', $this->tools->definitions()), $cancellation);
-        $payload = $entry?->payload;
-        return $payload instanceof Compaction ? $payload : null;
+        return $this->leased($sessionId, function () use ($sessionId, $cancellation): ?Compaction {
+            $context = Context::build($this->sessions->path($sessionId));
+            $entry = $this->compactEntries($sessionId, $context, $this->compactor?->tokens($context, '', $this->tools->definitions()) ?? 0, $cancellation);
+            $payload = $entry?->payload;
+            return $payload instanceof Compaction ? $payload : null;
+        });
     }
 
     /**

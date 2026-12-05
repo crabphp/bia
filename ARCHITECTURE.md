@@ -37,8 +37,10 @@ tool boundary checkpointed.
 
 The terminal is an event consumer. A conversation in a terminal runs
 `Terminal\Chat` on the TUI kit; a one-shot prompt, a pipe and `--json` use
-`Terminal\AnsiRenderer`'s plain text or JSONL. Neither enters the agent core,
-which only calls the `Renderer` contract.
+`Terminal\AnsiRenderer`'s plain text or JSONL; `--stdio` runs
+`Terminal\Headless`, the conversation of `Chat` for a program to drive, with
+JSON lines for its keys and screen. None enters the agent core, which only
+calls the `Renderer` contract.
 
 ## Terminal UI
 
@@ -198,6 +200,13 @@ compaction, and points at its parent; a session's head is its newest entry,
 and its history is the path from the head back to the root. A fork is a new
 session whose first entry's parent is an entry of another, so nothing is
 copied or rewritten.
+
+One process at a time works on a session (`Contracts\SessionLeases`): the
+agent holds it from a turn's start, before it heals the execution journal,
+to its end. Two Bias on one session at once, a terminal and a gateway, would
+interleave entries and take each other's running tool calls for crashed
+ones; the second is refused with `Session\SessionBusy`. A lease left by a
+crash is taken over: on Linux when its process no longer names Bia.
 
 `Agent\Context` turns a path into what is sent: the latest compaction's
 summary, then the entries it kept, then everything after it. It gives every

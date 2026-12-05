@@ -20,6 +20,7 @@ use Bia\Agent\SystemPrompt;
 use Bia\Config\Config;
 use Bia\Contracts\ExecutionStore;
 use Bia\Contracts\Renderer;
+use Bia\Contracts\SessionLeases;
 use Bia\Mcp\AuthStore;
 use Bia\Mcp\Manager;
 use Bia\Mcp\Server;
@@ -40,6 +41,8 @@ use Bia\Skill\SkillTool;
 use Bia\Terminal\AnsiRenderer;
 use Bia\Terminal\Chat;
 use Bia\Terminal\Files;
+use Bia\Terminal\Headless;
+use Bia\Terminal\Quiet;
 use Bia\Terminal\History;
 use Bia\Terminal\Loop;
 use Bia\Terminal\Prompt;
@@ -110,6 +113,9 @@ final class Application
             if ($command === 'sessions' || $command === 'session:list') {
                 return self::sessions($options);
             }
+            if ($command === 'models') {
+                return self::models($options);
+            }
             if ($command === 'usage') {
                 return self::usage($options);
             }
@@ -159,6 +165,7 @@ final class Application
               bia doctor
               bia config [--json]
               bia sessions
+              bia models [--json]
               bia usage [--json]
               bia fork <session-id>
               bia export <session-id>
@@ -177,6 +184,8 @@ final class Application
               --resume ID        Continue an existing session
               --yes              Approve tools whose permission is "ask"
               --json             Emit JSONL events
+              --stdio            Converse over JSON lines on stdin and stdout, for a program to drive
+              --mcp-config FILE  More MCP servers for this run, in mcp.json's format
               --version          Show the Bia version
               --help             Show this help
 
@@ -460,6 +469,38 @@ final class Application
     /**
      * @param array<string, string|bool> $options
      */
+    /**
+     * `bia models`: every model of every provider with a key, as `/model`
+     * lists them, the one in use first. With --json, also the efforts a
+     * model may be given, and what each provider that did not answer said.
+     *
+     * @param array<string, string|bool> $options
+     */
+    private static function models(array $options): int
+    {
+        $config = Config::load();
+        $found = Loop::run(static fn (Cancellation $cancellation): array => (new ModelCatalog(new Client()))->list($config->providers(), $cancellation));
+        $current = $config->modelLabel();
+        $models = [$current, ...array_values(array_filter($found['models'], static fn (string $model): bool => $model !== $current))];
+        if (($options['json'] ?? false) === true) {
+            fwrite(STDOUT, json_encode([
+                'current' => $current,
+                'effort' => (string) $config->get('model.reasoning_effort', 'default'),
+                'models' => $models,
+                'efforts' => Config::EFFORTS,
+                'errors' => (object) $found['errors'],
+            ], JSON_UNESCAPED_SLASHES) . PHP_EOL);
+            return 0;
+        }
+        foreach ($models as $model) {
+            fwrite(STDOUT, $model . ($model === $current ? '  (current)' : '') . PHP_EOL);
+        }
+        foreach ($found['errors'] as $provider => $error) {
+            fwrite(STDERR, "bia: {$provider}: {$error}" . PHP_EOL);
+        }
+        return 0;
+    }
+
     private static function sessions(array $options): int
     {
         $config = Config::load();
@@ -578,6 +619,12 @@ final class Application
         if ($resume !== null && $resume !== '') {
             $sessionId = $store->resolve($resume) ?? throw new \RuntimeException("No single session starts with {$resume}; bia sessions lists them.");
         }
+        if ($options['stdio'] ?? false) {
+            if ($words !== [] || $resume === '') {
+                throw new \InvalidArgumentException('bia --stdio reads its messages from standard input: give it no prompt, and --resume an id.');
+            }
+            return self::headless($config, $options, $store, $sessionId);
+        }
         // Whether someone is there to answer is not whether a prompt was given:
         // `bia "fix it"` in a terminal can still be asked about a tool.
         $canPrompt = self::isTty(STDIN);
@@ -646,7 +693,7 @@ final class Application
                 // Subagents get the instructions alone: memory is the main agent's to read and keep.
                 $instructions = SystemPrompt::build((string) $config->get('prompt.system', ''), $workspace->root(), $config->configDirectory());
                 $system = $memory === null ? $instructions : $instructions . "\n\n" . $memory->prompt();
-                $mcp = self::mcp($config, $runner, $http, $workspace->root());
+                $mcp = self::mcp($config, $runner, $http, $workspace->root(), self::mcpConfig($options));
                 $shells->use($runner);
                 $tools = self::tools($config, $options, $ask, true, $workspace, $runner, $outputs, $shells, $choose, $memory);
                 if ($mcp['manager'] !== null) {
@@ -718,7 +765,7 @@ final class Application
         $memory = self::memory($config, $workspace);
         $system = SystemPrompt::build((string) $config->get('prompt.system', ''), $workspace->root(), $config->configDirectory())
             . ($memory === null ? '' : "\n\n" . $memory->prompt());
-        $mcp = self::mcp($config, $runner, $http, $workspace->root());
+        $mcp = self::mcp($config, $runner, $http, $workspace->root(), self::mcpConfig($options));
         if ($resume === '') {
             throw new \RuntimeException('Give bia resume a session id; bia sessions lists them.');
         }
@@ -820,16 +867,104 @@ final class Application
     }
 
     /**
+     * The file `--mcp-config` names, in the `mcpServers` format of mcp.json.
+     *
+     * @param array<string, string|bool> $options
+     */
+    private static function mcpConfig(array $options): ?string
+    {
+        $file = $options['mcp-config'] ?? null;
+        if (!is_string($file) || $file === '') {
+            return null;
+        }
+        if (!is_file($file)) {
+            throw new \InvalidArgumentException("--mcp-config names no file: {$file}");
+        }
+        return $file;
+    }
+
+    /**
+     * `bia --stdio`: the conversation a terminal has, plugins, MCP servers,
+     * memory, subagents and naming, driven by JSON lines on standard input
+     * and told as JSON lines on standard output (`Terminal\Headless`).
+     *
+     * @param array<string, string|bool> $options
+     */
+    private static function headless(Config $config, array $options, SqliteStore $store, ?string $sessionId): int
+    {
+        $root = realpath(getcwd()) ?: getcwd();
+        $workspace = new Workspace($root);
+        $runner = new ProcessRunner($config->secrets());
+        $outputs = $config->cachePath() . '/outputs';
+        $http = new Client();
+        $loop = new Loop();
+        $record = static fn (array $request) => $store->record($request);
+        $headless = null;
+        $ask = static fn (string $question): bool => $headless instanceof Headless && $headless->confirm($question);
+        $choose = static fn (string $question, array $choices): string|false|null => $headless instanceof Headless ? $headless->choose($question, $choices) : null;
+        $plugins = (new Plugins($config->configDirectory() . '/plugins', $root, $runner))->load();
+        $reads = null;
+        // A subagent shows nothing here: its answer goes back to the main agent alone.
+        $subagents = new Subagents(
+            static function (string $name, \Closure $doing, \Closure $called) use (&$reads, $config, $http, $workspace, $outputs, $record): array {
+                $sessions = new MemoryStore();
+                $session = $sessions->create($workspace->root(), $config->modelLabel());
+                $agent = self::agent($config, $http, $reads, $sessions, new Watched(new Quiet(), $doing, $called), $workspace, $outputs, record: $record);
+                return [$agent, $session, null];
+            },
+            static function (): void {},
+        );
+        $memory = self::memory($config, $workspace);
+        $instructions = SystemPrompt::build((string) $config->get('prompt.system', ''), $root, $config->configDirectory());
+        $system = $memory === null ? $instructions : $instructions . "\n\n" . $memory->prompt();
+        $mcp = self::mcp($config, $runner, $http, $root, self::mcpConfig($options));
+        $shells = new Shells($runner);
+        $tools = self::tools($config, $options, $ask, true, $workspace, $runner, $outputs, $shells, $choose, $memory);
+        if ($mcp['manager'] !== null) {
+            $tools->from($mcp['manager']->tools(...));
+        }
+        $tools->from(static function () use ($plugins): array {
+            $plugins->refresh();
+            return $plugins->tools();
+        });
+        $tools->add(new AgentTool($subagents));
+        $reads = (new Registry())
+            ->add(new ReadFileTool($workspace, outputs: $outputs))
+            ->add(new ListFilesTool($workspace, $runner))
+            ->add(new SearchTool($workspace, $runner))
+            ->add(new GitDiffTool($workspace, $runner));
+        $subagents->system($instructions);
+        $renderer = new Observed(new AnsiRenderer(true), $plugins);
+        $headless = new Headless(
+            $config,
+            static fn (Config $config): Agent => self::agent($config, $http, $tools, $store, $renderer, $workspace, $outputs, record: $record, reminds: $memory !== null),
+            $store,
+            $sessionId,
+            $system,
+            $root,
+            $mcp,
+            $plugins,
+            $subagents,
+        );
+        return $loop->execute(static fn (Cancellation $cancellation): int => $headless->run($cancellation));
+    }
+
+    /**
      * The MCP servers configured: the user's own, and the project's when it
      * has been trusted as it is now. A project file not trusted yet is
      * given back to be asked about.
      *
      * @return array{manager: ?Manager, untrusted: ?string, project: list<Server>, errors: list<string>, trust: Trust, open: \Closure(string): void}
      */
-    private static function mcp(Config $config, ProcessRunner $runner, Client $http, string $root): array
+    private static function mcp(Config $config, ProcessRunner $runner, Client $http, string $root, ?string $extra = null): array
     {
         $environment = getenv();
         $user = Server::load($config->configDirectory() . '/mcp.json', false, $environment);
+        // Servers the program that started Bia gives it, as a gateway its own tools: trusted as the user's are.
+        if ($extra !== null) {
+            $given = Server::load($extra, false, $environment);
+            $user = ['servers' => [...$user['servers'], ...$given['servers']], 'errors' => [...$user['errors'], ...$given['errors']]];
+        }
         // Each plugin's own servers, the user's as theirs are: `${BIA_PLUGIN}` is the plugin's folder.
         foreach (Plugins::folders($config->configDirectory() . '/plugins') as $folder) {
             $plugin = Server::load($folder . '/mcp.json', false, [...$environment, 'BIA_PLUGIN' => $folder]);
@@ -943,6 +1078,8 @@ final class Application
             remind: $reminds ? Memory::reminder(...) : null,
             // Naming is independent and silent: its option handling never touches the live renderer.
             title: $store instanceof SqliteStore ? new Title(self::routedModel($config, $http, static function (): void {}, $record), $modelName, $light) : null,
+            // One Bia at a time on a session: a terminal and a gateway may share them.
+            leases: $store instanceof SessionLeases ? $store : null,
         );
     }
 
@@ -974,6 +1111,7 @@ final class Application
             (float) $config->get('model.timeout'),
             (float) $config->get('model.idle_timeout'),
             wireApi: (string) $config->get('model.wire_api', 'chat'),
+            webSearch: $config->get('model.web_search') === true,
         );
         return $record === null ? $model : new Metered($model, $config->modelLabel(), $record);
     }
@@ -1045,7 +1183,7 @@ final class Application
     {
         $options = [];
         $words = [];
-        $optionNames = ['model', 'base-url', 'api-key', 'effort', 'resume'];
+        $optionNames = ['model', 'base-url', 'api-key', 'effort', 'resume', 'mcp-config'];
         $after = false;
         while ($arguments !== []) {
             $argument = array_shift($arguments);
@@ -1067,6 +1205,10 @@ final class Application
             }
             if ($argument === '--json') {
                 $options['json'] = true;
+                continue;
+            }
+            if ($argument === '--stdio') {
+                $options['stdio'] = true;
                 continue;
             }
             if ($argument === '--yes') {

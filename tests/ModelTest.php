@@ -140,6 +140,41 @@ final class ModelTest extends TestCase
         ], $body['tools']);
     }
 
+    public function testTheProvidersWebSearchIsOfferedAndWhatItDidIsTold(): void
+    {
+        $http = new FakeClient([
+            'POST https://proxy.example/v1/responses' => FakeClient::response(
+                200,
+                "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"id\":\"ws_1\",\"status\":\"completed\",\"action\":{\"type\":\"search\",\"queries\":[\"latest php\"]}}}\n\n"
+                . "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"id\":\"ws_2\",\"status\":\"completed\",\"action\":{\"type\":\"open_page\",\"url\":\"https://www.php.net/downloads\"}}}\n\n"
+                . "data: {\"type\":\"response.output_text.delta\",\"delta\":\"PHP 8.6\"}\n\n"
+                . "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+                . "data: [DONE]\n\n",
+                ['Content-Type' => 'text/event-stream'],
+            ),
+        ]);
+        $model = new OpenAiCompatibleModel($http, 'https://proxy.example/v1', 'key', 'test', wireApi: OpenAiCompatibleModel::RESPONSES, webSearch: true);
+        $tool = new \Bia\Contracts\ToolDefinition('read_file', 'Read a file', ['type' => 'object', 'properties' => []]);
+        $events = [];
+
+        $result = Loop::run(static function ($cancellation) use ($model, $tool, &$events) { return $model->stream(
+            new ModelRequest('test', [Message::user('latest php?')], [$tool]),
+            static function (\Bia\Contracts\ModelEvent $event) use (&$events): void {
+                if ($event->type === 'web_search') {
+                    $events[] = $event->data;
+                }
+            },
+            $cancellation,
+        ); });
+
+        self::assertSame('PHP 8.6', $result->text);
+        self::assertSame([['action' => 'search', 'query' => 'latest php'], ['action' => 'open_page', 'url' => 'https://www.php.net/downloads']], $events);
+        self::assertSame(['Searched the web for "latest php"', 'Opened php.net/downloads'], array_map(\Bia\Terminal\TuiRenderer::web(...), $events));
+        $body = json_decode((string) $http->sent('POST https://proxy.example/v1/responses')[0]->getBody(), true);
+        self::assertSame(['function', 'web_search'], array_column($body['tools'], 'type'), "Beside Bia's own tools.");
+        self::assertSame(['web_search_call', 'web_search_call'], array_column($result->raw['_bia_responses_output'], 'type'), 'Kept, to be replayed with the conversation.');
+    }
+
     public function testResponsesInputKeepsImagesAndToolResultsInProviderShape(): void
     {
         $path = tempnam(sys_get_temp_dir(), 'bia-image-');

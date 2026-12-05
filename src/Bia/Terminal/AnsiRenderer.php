@@ -19,7 +19,10 @@ final class AnsiRenderer implements Renderer
     private bool $started = false;
     private readonly bool $color;
 
-    public function __construct(private readonly bool $json = false)
+    /**
+     * @param resource|null $output Where JSON lines go: standard output when none is given.
+     */
+    public function __construct(private readonly bool $json = false, private readonly mixed $output = null)
     {
         $this->color = !$json && function_exists('stream_isatty') && stream_isatty(STDERR) && getenv('NO_COLOR') === false;
     }
@@ -32,6 +35,14 @@ final class AnsiRenderer implements Renderer
                 'text' => $event->text,
                 'data' => $event->data,
             ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+            return;
+        }
+        if ($event->type === 'web_search') {
+            if ($this->started) {
+                fwrite(STDOUT, PHP_EOL);
+                $this->started = false;
+            }
+            fwrite(STDERR, $this->paint('32', '✓') . ' ' . $this->paint('2', TuiRenderer::web($event->data)) . PHP_EOL);
             return;
         }
         if ($event->type === 'text_delta') {
@@ -141,6 +152,7 @@ final class AnsiRenderer implements Renderer
 
     private function line(string $line): void
     {
-        fwrite(STDOUT, $line . PHP_EOL);
+        fwrite($this->output ?? STDOUT, $line . PHP_EOL);
+        fflush($this->output ?? STDOUT);
     }
 }

@@ -21,6 +21,7 @@ final class Summary
     public static function line(array $calls): string
     {
         $commands = $shells = $searches = $lists = $tools = $agents = $questions = $failed = $added = $removed = 0;
+        $webSearches = $pages = 0;
         $saved = $rules = $forgot = $recalled = 0;
         $read = $edited = $skills = [];
         $diff = false;
@@ -44,6 +45,9 @@ final class Summary
                     break;
                 case 'list_files':
                     $lists++;
+                    break;
+                case 'web_search':
+                    ($call->arguments['action'] ?? 'search') === 'search' ? $webSearches++ : $pages++;
                     break;
                 case 'git_diff':
                     $diff = true;
@@ -104,6 +108,8 @@ final class Summary
             $read !== [] ? 'read ' . self::count(count($read), 'file') : '',
             $searches > 0 ? 'searched ' . ($searches === 1 ? 'once' : "{$searches} times") : '',
             $lists > 0 ? 'listed ' . self::count($lists, 'folder') : '',
+            $webSearches > 0 ? 'searched the web ' . ($webSearches === 1 ? 'once' : "{$webSearches} times") : '',
+            $pages > 0 ? 'opened ' . self::count($pages, 'page') : '',
             $diff ? 'read the diff' : '',
             $shells > 0 ? 'checked ' . self::count($shells, 'background shell') : '',
             $rules > 0 ? 'added ' . self::count($rules, 'rule') : '',

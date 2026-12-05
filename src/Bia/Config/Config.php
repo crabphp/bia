@@ -169,7 +169,8 @@ final readonly class Config
      */
     public function secrets(): array
     {
-        $secrets = [(string) ($this->get('model.api_key') ?? '')];
+        // A gateway's bot token too: whoever has it reads and sends the owner's messages.
+        $secrets = [(string) ($this->get('model.api_key') ?? ''), (string) ($this->get('telegram.token') ?? '')];
         foreach ($this->providers() as $provider) {
             $secrets[] = (string) ($provider['api_key'] ?? '');
         }
@@ -797,6 +798,9 @@ final readonly class Config
         }
         if (isset($model['wire_api']) && (!is_string($model['wire_api']) || !in_array($model['wire_api'], ['chat', 'responses'], true))) {
             throw new \InvalidArgumentException('model.wire_api must be chat or responses.');
+        }
+        if (isset($model['web_search']) && !is_bool($model['web_search'])) {
+            throw new \InvalidArgumentException('model.web_search must be true or false.');
         }
         if (isset($model['api_key']) && $model['api_key'] !== null && !is_string($model['api_key'])) {
             throw new \InvalidArgumentException('model.api_key must be a string or null.');

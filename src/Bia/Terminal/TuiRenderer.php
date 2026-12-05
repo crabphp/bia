@@ -55,6 +55,8 @@ final class TuiRenderer implements Renderer
     private Gathered $gathered;
     /** @var array<string, array{call: ToolCall, output: string}> Calls running, by id, with their output so far. */
     private array $running = [];
+    /** Web searches told so far, each a call of its own. */
+    private int $webSearches = 0;
     /** How text appears: as it arrives, "normal"; paced to a steady flow, "smooth"; or paced and falling into place, "power". */
     public const MODES = ['normal', 'smooth', 'power'];
 
@@ -150,6 +152,11 @@ final class TuiRenderer implements Renderer
                 return;
             case 'usage':
                 ($this->usage)($event->data);
+                return;
+            case 'web_search':
+                // Done at the provider, within the request: shown as a finished call among the reads.
+                ($this->activity)('Searching the web');
+                $this->tool(new ToolCall('web-' . (++$this->webSearches), 'web_search', $event->data), new ToolResult(''));
                 return;
         }
     }
@@ -368,6 +375,7 @@ final class TuiRenderer implements Renderer
             $call->name === 'read_file' => ($running ? 'Reading ' : 'Read ') . $path,
             $call->name === 'list_files' => ($running ? 'Listing ' : 'Listed ') . ($path !== '' ? $path : '.'),
             $call->name === 'search' => ($running ? 'Searching ' : 'Searched ') . '"' . ($arguments['pattern'] ?? '') . '"' . ($path !== '' && $path !== '.' ? " in {$path}" : ''),
+            $call->name === 'web_search' => self::web($arguments),
             $call->name === 'edit' => ($running ? 'Editing ' : 'Edited ') . $path,
             $call->name === 'write_file' => ($running ? 'Writing ' : 'Wrote ') . $path,
             $call->name === 'apply_patch' => ($running ? 'Patching' : 'Patched') . self::patched($data),
@@ -385,6 +393,24 @@ final class TuiRenderer implements Renderer
             $title .= ' ' . self::counts($diff);
         }
         return Style::truncate(self::printable($title), 160);
+    }
+
+    /**
+     * What the provider's web search did: "Searched the web for "…"",
+     * "Opened php.net/downloads", "Searched php.net for "…"".
+     *
+     * @param array<string, mixed> $arguments
+     */
+    public static function web(array $arguments): string
+    {
+        $query = (string) ($arguments['query'] ?? '');
+        $url = (string) ($arguments['url'] ?? '');
+        $page = $url === '' ? 'a page' : (string) preg_replace('#^https?://(www\.)?#', '', rtrim($url, '/'));
+        return match ($arguments['action'] ?? 'search') {
+            'open_page' => 'Opened ' . $page,
+            'find_in_page' => 'Searched ' . $page . ($query !== '' ? ' for "' . $query . '"' : ''),
+            default => 'Searched the web' . ($query !== '' ? ' for "' . $query . '"' : ''),
+        };
     }
 
     /**
