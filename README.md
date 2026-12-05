@@ -405,10 +405,11 @@ Out, the events of `--json`, and:
 | `ready` | Started: `session` (null until the first message), `model`, `effort`, `workspace`, `version` |
 | `question` | The model asks: `id`, `text`, `choices` (`label`, `detail`); waits `tools.ask_timeout` seconds |
 | `answered` | The question `id` is no longer waiting |
+| `note` | A plugin's note for the user: `text` |
 | `stopped` | The turn was cancelled |
 | `error` | The turn failed: `message`; the conversation goes on |
 | `turn` | A turn starts |
-| `idle` | Nothing runs or waits any more |
+| `idle` | A turn or a command is over, and nothing runs or waits |
 | `title` | The session was named: `session`, `title` |
 
 The end of the input ends it, after the turn running then. One Bia at a time

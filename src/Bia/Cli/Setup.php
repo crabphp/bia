@@ -91,16 +91,16 @@ final class Setup
             if ($provider['keys'] !== '') {
                 $this->say(Style::dim("Your keys: {$provider['keys']}"));
             }
-            $key = $this->secret('API key' . ($name === 'custom' ? ' (Enter for none)' : '') . ': ');
+            $key = $this->secret('API key' . ($name === 'custom' ? ' (Enter if it needs none)' : '') . ': ');
             if ($key === null) {
                 return 1;
             }
-            if ($key !== '') {
-                $settings['api_key'] = $key;
-            } elseif ($name !== 'custom') {
+            if ($key === '' && $name !== 'custom') {
                 $this->say(Style::error('✗') . ' A key is needed.');
                 continue;
             }
+            // A local server that needs no key still gets one: Bia sends a key with every request.
+            $settings['api_key'] = $key !== '' ? $key : 'none';
             $model = $this->ask('Model' . ($provider['model'] !== '' ? " [{$provider['model']}]" : '') . ': ');
             if ($model === null) {
                 return 1;

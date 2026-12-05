@@ -32,8 +32,9 @@ use Crab\Engine\EventLoop;
  *
  * Out, beside the agent's events as `--json` writes them: `ready`,
  * `session` once there is one, `turn` as each starts, `question` and
- * `answered`, `stopped`, `error`, `idle` when a turn is over and nothing
- * waits, and `title` when the session is named. The end of the input ends
+ * `answered`, `note` from a plugin, `stopped`, `error`, `idle` when a turn
+ * or a command is over and nothing waits, and `title` when the session is
+ * named. The end of the input ends
  * it, after the turn running then.
  */
 final class Headless
@@ -93,7 +94,8 @@ final class Headless
             'version' => \Bia\Cli\Application::VERSION,
         ]);
         $this->plugins?->attach(
-            fn (string $text) => $this->emit(['type' => 'notice', 'text' => $text]),
+            // A plugin's note is for the user: `note`, which a gateway shows, not Bia's own `notice`.
+            fn (string $text) => $this->emit(['type' => 'note', 'text' => $text]),
             fn (string $text) => $this->message($text),
             fn (string $plugin, string $message) => $this->emit(['type' => 'notice', 'text' => "Plugin {$plugin} failed: {$message}"]),
             fn (): ?Cancellation => $this->turn ?? $this->command,
@@ -329,6 +331,9 @@ final class Headless
             } finally {
                 if ($this->command === $cancellation) {
                     $this->command = null;
+                }
+                if ($this->turn === null && $this->command === null) {
+                    $this->emit(['type' => 'idle']); // the command was all there was to do
                 }
                 $this->settle();
             }

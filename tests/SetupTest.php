@@ -54,6 +54,15 @@ final class SetupTest extends TestCase
         self::assertSame('anthropic/claude-sonnet-4-5', Config::load()->modelLabel());
     }
 
+    public function testALocalServerThatNeedsNoKeyGetsOne(): void
+    {
+        [$status] = $this->answer("4\nhttp://localhost:11434/v1\n\nllama3\n", static fn (Config $config): array => ['ok' => (string) $config->get('model.api_key') !== '', 'text' => 'answered', 'fix' => '']);
+
+        self::assertSame(0, $status, 'Enter for no key is a key Bia can send, not a dead end.');
+        self::assertSame('custom/llama3', Config::load()->modelLabel());
+        self::assertSame('none', Config::load()->get('model.api_key'));
+    }
+
     public function testAModelThatAnswersIsKept(): void
     {
         mkdir($this->home, 0700, true);

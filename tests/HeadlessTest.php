@@ -125,6 +125,19 @@ final class HeadlessTest extends TestCase
         self::assertSame(['1 image image/png · what is this?', '1 image image/png · '], array_values($results), 'A photo with no words is a message too.');
     }
 
+    public function testAPluginsCommandSaysItsNoteAndEnds(): void
+    {
+        $directory = sys_get_temp_dir() . '/bia-headless-plugins-' . bin2hex(random_bytes(4));
+        mkdir($directory . '/standup', 0700, true);
+        file_put_contents($directory . '/standup/plugin.php', "<?php\nreturn function (Bia\\Plugin\\Host \$bia): void {\n    \$bia->command('standup', 'A note', fn (string \$rest) => \$bia->note('Nothing new today'));\n};\n");
+        $plugins = (new \Bia\Plugin\Plugins($directory))->load();
+        $model = new HeadlessModel(static fn (ModelRequest $request): ModelResult => new ModelResult('unused'));
+        [$events] = $this->converse($model, [[0.0, ['type' => 'message', 'text' => '/standup']]], plugins: $plugins);
+
+        self::assertSame(['ready', 'note', 'idle'], array_column($events, 'type'), 'A note the gateway shows, then idle: nothing is left running.');
+        self::assertSame('Nothing new today', $events[1]['text']);
+    }
+
     public function testALineThatIsNotJsonIsAnErrorAndTheConversationGoesOn(): void
     {
         $model = new HeadlessModel(static fn (ModelRequest $request): ModelResult => new ModelResult('fine'));
@@ -144,7 +157,7 @@ final class HeadlessTest extends TestCase
      * @param list<array{float, array<string, mixed>|string}> $lines
      * @return array{list<array<string, mixed>>, int, SqliteStore}
      */
-    private function converse(Model $model, array $lines, ?Registry $tools = null, ?Headless &$headless = null): array
+    private function converse(Model $model, array $lines, ?Registry $tools = null, ?Headless &$headless = null, ?\Bia\Plugin\Plugins $plugins = null): array
     {
         $store = new SqliteStore(sys_get_temp_dir() . '/bia-headless-' . bin2hex(random_bytes(4)) . '.sqlite');
         [$input, $writer] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
@@ -158,6 +171,7 @@ final class HeadlessTest extends TestCase
             null,
             '',
             '/workspace',
+            plugins: $plugins,
             input: $input,
             output: $output,
         );

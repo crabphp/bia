@@ -81,7 +81,7 @@ use Crab\HttpClient\Client;
  */
 final class Application
 {
-    public const VERSION = '0.1.12';
+    public const VERSION = '0.1.13';
 
     /**
      * @param list<string> $arguments
@@ -921,9 +921,14 @@ final class Application
         $http = new Client();
         $loop = new Loop();
         $record = static fn (array $request) => $store->record($request);
+        // By reference: the conversation is made below, after the tools that ask through it.
         $headless = null;
-        $ask = static fn (string $question): bool => $headless instanceof Headless && $headless->confirm($question);
-        $choose = static fn (string $question, array $choices): string|false|null => $headless instanceof Headless ? $headless->choose($question, $choices) : null;
+        $ask = static function (string $question) use (&$headless): bool {
+            return $headless instanceof Headless && $headless->confirm($question);
+        };
+        $choose = static function (string $question, array $choices) use (&$headless): string|false|null {
+            return $headless instanceof Headless ? $headless->choose($question, $choices) : null;
+        };
         $plugins = (new Plugins($config->configDirectory() . '/plugins', $root, $runner))->load();
         $reads = null;
         // A subagent shows nothing here: its answer goes back to the main agent alone.

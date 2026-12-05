@@ -132,7 +132,18 @@ final readonly class Config
             } catch (\InvalidArgumentException) {
                 continue;
             }
-            $key = $model['api_key'] ?? null;
+            // Its own key alone, given or from its own variable: the model's key, set for
+            // another provider, is never sent to this one's address, as listing every model would.
+            $key = $settings['api_key'] ?? null;
+            if (!is_string($key) || $key === '') {
+                $key = null;
+                foreach (self::keyVariables(['model' => ['provider' => $name]]) as $variable) {
+                    if (($value = getenv($variable)) !== false && $value !== '') {
+                        $key = $value;
+                        break;
+                    }
+                }
+            }
             $wireApi = (string) ($model['wire_api'] ?? 'chat');
             $endpoint = (string) ($model['endpoint'] ?? 'chat/completions');
             if ($wireApi === 'responses' && rtrim($endpoint, '/') === 'chat/completions') {

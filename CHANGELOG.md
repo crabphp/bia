@@ -2,10 +2,22 @@
 
 ## Unreleased
 
+## 0.1.13 (2026-12-05)
+
+- `bia --stdio` asks the model's questions, and a tool's permission, of
+  the program driving it: they were skipped, and every permission
+  declined, unseen.
+- Listing models (`bia models`, `/model`) sends each provider its own key
+  alone, given or from its own variable: the model's key, set for another
+  provider, went to every provider's address.
+- A plugin's command run through `bia --stdio` ends with `idle`, and its
+  notes come out as `note`, for the user, apart from Bia's own `notice`.
+- `bia setup` takes Enter for a local server that needs no key: it was
+  offered, then refused.
 - `telegram.token` is no longer one of Bia's secrets: biabot keeps its
-  settings in a file of its own. (0.1.12 said it was kept out of command
-  output; Bia's secrets are kept out of the environment of the commands
-  it runs, not out of what they print.)
+  settings under `biabot`. (0.1.12 said the token was kept out of command
+  output; Bia's secrets are kept out of the environment of the commands it
+  runs, not out of what they print.)
 
 ## 0.1.12 (2026-12-05)
 

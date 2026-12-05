@@ -73,6 +73,21 @@ final class ConfigTest extends TestCase
         }
     }
 
+    public function testListingModelsSendsEachProviderItsOwnKeyAlone(): void
+    {
+        $this->global("<?php return ['model' => ['api_key' => 'global-key'], 'providers' => ['own' => ['base_url' => 'http://own/v1', 'api_key' => 'own-key'], 'bare' => ['base_url' => 'http://bare/v1'], 'byenv' => ['base_url' => 'http://env/v1']]];");
+        putenv('BYENV_API_KEY=env-key');
+        try {
+            $providers = Config::load($this->directory())->providers();
+            self::assertSame('own-key', $providers['own']['api_key']);
+            self::assertNull($providers['bare']['api_key'], "The model's key, meant for another, is not sent to this one.");
+            self::assertSame('env-key', $providers['byenv']['api_key'], 'Its own variable is its own key.');
+            self::assertNull($providers['openai']['api_key'] ?? null);
+        } finally {
+            putenv('BYENV_API_KEY');
+        }
+    }
+
     public function testAChoiceMadeInAConversationIsKeptInTheConfigFileAsWritten(): void
     {
         $config = $this->directory();
