@@ -198,7 +198,7 @@ final class Terminal
             }
             $chunk = @fread($this->input, 8192);
             if ($chunk !== false && $chunk !== '') {
-                $this->buffer .= $chunk;
+                $this->buffer .= Keys::burst($this->rest($chunk));
                 continue;
             }
             if (feof($this->input)) {
@@ -217,6 +217,28 @@ final class Terminal
                 }
             }
         }
+    }
+
+    /**
+     * A read of text ending in an Enter, with what follows within a few
+     * milliseconds: a paste the terminal split there goes on at once, where
+     * a hand's next key is far slower. Only text read with its Enter waits.
+     */
+    private function rest(string $chunk): string
+    {
+        while (Keys::bursting($chunk)) {
+            $read = [$this->input];
+            $write = $except = null;
+            if (@stream_select($read, $write, $except, 0, 15_000) < 1) {
+                break;
+            }
+            $more = @fread($this->input, 8192);
+            if ($more === false || $more === '') {
+                break;
+            }
+            $chunk .= $more;
+        }
+        return $chunk;
     }
 
     /**

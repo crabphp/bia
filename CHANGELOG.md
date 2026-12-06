@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.14 (2026-12-06)
+
+- Text pasted with line breaks where the terminal does not bracket the
+  paste (`tmux send-keys`, a program typing for you) is one message: each
+  line was sent as it came. An Enter at its very end still sends it.
+
 ## 0.1.13 (2026-12-05)
 
 - `bia --stdio` asks the model's questions, and a tool's permission, of

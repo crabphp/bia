@@ -103,6 +103,24 @@ final class TuiTest extends TestCase
         self::assertSame(['char:a', 'up', 'enter', 'backspace', 'ctrl-c', 'ctrl-left', 'ctrl-left', 'alt-enter', "paste:one\ntwo", 'char:é', 'unknown', 'ctrl-w'], $names);
     }
 
+    public function testTextWithLineBreaksReadAtOnceIsAPasteNotASend(): void
+    {
+        $buffer = Keys::burst("one\rtwo\nthree");
+        self::assertSame("paste:one\ntwo\nthree", 'paste:' . Keys::take($buffer)?->text, 'tmux send-keys, unbracketed.');
+        self::assertSame('', $buffer);
+
+        $buffer = Keys::burst("one\rtwo\r");
+        self::assertSame("one\ntwo", Keys::take($buffer)?->text);
+        self::assertSame('enter', Keys::take($buffer)?->name, 'The Enter at its end still sends.');
+
+        foreach (["\r", "ab\r", "\r\r", "\e[A\r", "\e[200~a\rb\e[201~\r"] as $chunk) {
+            self::assertSame($chunk, Keys::burst($chunk), 'Typed keys, and pastes bracketed, are left as they are.');
+        }
+        self::assertTrue(Keys::bursting("one\r"));
+        self::assertFalse(Keys::bursting("\r"));
+        self::assertFalse(Keys::bursting("\e[A\r"));
+    }
+
     public function testCtrlEnterIsToldFromEnterWhereTheTerminalTellsIt(): void
     {
         foreach (["\e[27;5;13~", "\e[13;5u"] as $buffer) {

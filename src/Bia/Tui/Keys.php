@@ -33,6 +33,35 @@ final class Keys
     ];
 
     /**
+     * Bytes read at once, as a paste where they are one the terminal did not
+     * bracket (tmux send-keys, a program typing for the user): text with a
+     * line break inside it, which no hand types in one read. A break at the
+     * very end stays an Enter, so text typed and sent at once is still sent.
+     */
+    public static function burst(string $chunk): string
+    {
+        if (strlen($chunk) < 3 || str_contains($chunk, "\e") || preg_match('/[^\x00-\x1f\x7f]/', $chunk) !== 1) {
+            return $chunk;
+        }
+        $enter = str_ends_with($chunk, "\r") ? "\r" : '';
+        $text = $enter === '' ? $chunk : substr($chunk, 0, -1);
+        if (strpbrk($text, "\r\n") === false) {
+            return $chunk;
+        }
+        return self::PASTE_START . $text . self::PASTE_END . $enter;
+    }
+
+    /**
+     * Whether a read may be the start of a paste cut where the terminal split
+     * it: text ending in an Enter, worth a moment's wait for the rest.
+     */
+    public static function bursting(string $chunk): bool
+    {
+        return strlen($chunk) > 1 && str_ends_with($chunk, "\r") && !str_contains($chunk, "\e")
+            && preg_match('/[^\x00-\x1f\x7f]/', $chunk) === 1;
+    }
+
+    /**
      * Takes the first key off the front of the buffer.
      *
      * @return Key|null Null when the buffer is empty or holds only the start
