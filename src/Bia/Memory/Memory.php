@@ -359,7 +359,7 @@ final readonly class Memory
 
             You keep what is worth knowing in a later session with the memory tool, as it comes up and without asking, then carry on.
 
-            - note: a line in today's diary, shared by every project: what was decided, learned the hard way or finished, that a later session would want.
+            - note: a line in today's diary, shared by every project: what was decided, learned the hard way or finished, that a later session would want. One short sentence, under 150 characters; steps, recipes and other details go in a project memory, which the note may name.
             - save, scope user: a standing fact about the user, true in any project: their role, how they like answers and work done, what they prefer. One line.
             - save, scope project: what this project's code and history do not show: a decision and why, a constraint, where something outside it lives. When unsure of the scope, it is project.
             - rule: when the user says must, always or never about this project, their rule in their words. It is written into the project's {$rules} and is an instruction from then on.

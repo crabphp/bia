@@ -23,7 +23,7 @@ final readonly class MemoryTool implements Tool
     {
         return new ToolDefinition(
             'memory',
-            'Keeps and recalls what is worth knowing in a later session. note: a line in today\'s diary. save: a fact about the user (scope user, one line) or a memory of this project (scope project, with a description). rule: a rule the user laid down for this project, written into its AGENTS.md. forget: a memory no longer true or needed. read: a project memory by name, or a day of the diary by its date. search: lines of the diary and the project\'s memories that hold a word.',
+            'Keeps and recalls what is worth knowing in a later session. note: one short line in today\'s diary, under 150 characters. save: a fact about the user (scope user, one line) or a memory of this project (scope project, with a description). rule: a rule the user laid down for this project, written into its AGENTS.md. forget: a memory no longer true or needed. read: a project memory by name, or a day of the diary by its date. search: lines of the diary and the project\'s memories that hold a word.',
             [
                 'type' => 'object',
                 'properties' => [

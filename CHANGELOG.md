@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Diary notes are kept to one short line, under 150 characters, with
+  details in a project memory, so the last two days fit in the prompt
+  whole instead of being cut.
+
 ## 0.1.14 (2026-12-06)
 
 - Text pasted with line breaks where the terminal does not bracket the
