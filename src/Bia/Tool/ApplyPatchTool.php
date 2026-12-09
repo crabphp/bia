@@ -36,6 +36,9 @@ final readonly class ApplyPatchTool implements Tool
         if ($patch === '') {
             return new ToolResult('Patch must not be empty.', false);
         }
+        if (preg_match('/^(?:new file |old |new )?mode 120000\s*$/m', $patch) === 1) {
+            return new ToolResult('Patch must not create or modify symbolic links.', false);
+        }
         $paths = self::paths($patch);
         if ($paths === []) {
             return new ToolResult('Patch does not name any file.', false);
@@ -43,8 +46,18 @@ final readonly class ApplyPatchTool implements Tool
         foreach ($paths as $relative) {
             $this->workspace->path($relative, allowMissingParents: true);
         }
+        $command = ['git', 'apply', '--whitespace=nowarn'];
+        // When the workspace is inside a parent git repository, pin git apply to this subdirectory.
+        $prefix = $this->process->run(['git', 'rev-parse', '--show-prefix'], $this->workspace->root(), 5.0, 4096, null, $cancellation);
+        if ($prefix->ok()) {
+            $sub = trim($prefix->output, " \t\r\n/");
+            if ($sub !== '') {
+                $command[] = '--directory=' . $sub;
+            }
+        }
+        $command[] = '-';
         // One run: git apply checks every hunk before it writes any, and on a failure leaves the files as they were.
-        $applied = $this->process->run(['git', 'apply', '--whitespace=nowarn', '-'], $this->workspace->root(), 20.0, 512_000, $patch, $cancellation);
+        $applied = $this->process->run($command, $this->workspace->root(), 20.0, 512_000, $patch, $cancellation);
         if (!$applied->ok()) {
             return new ToolResult(trim($applied->output) ?: 'The patch does not apply.', false);
         }
@@ -72,6 +85,9 @@ final readonly class ApplyPatchTool implements Tool
                 foreach ([$match[1], $match[2]] as $side) {
                     $paths[] = (string) preg_replace('#^[ab]/#', '', self::unquote($side));
                 }
+            } elseif (preg_match('/^diff --git a\/(.+) b\/(.+)$/', $line, $match) === 1) {
+                $paths[] = $match[1];
+                $paths[] = $match[2];
             }
         }
         return array_values(array_unique($paths));

@@ -169,7 +169,6 @@ final readonly class Agent
         // preceding user message. Keep that attachment available to an MCP
         // upload tool until a newer user message carries another one.
         $attachments = $images !== [] ? $images : self::lastImages($entries);
-        $retried = false;
         $stepped = false;
         $this->inspection?->turn();
         /** @var array<string, int> How often each call has given each result, this turn. */
@@ -177,6 +176,7 @@ final readonly class Agent
 
         // No step cap: keep working until the model finishes, cancellation or an error.
         for ($turn = 0; ; $turn++) {
+            $retried = false;
             $cancellation?->throwIfCancelled();
             // Asked each step: an MCP server that connected meanwhile brings its tools to the next one.
             $definitions = $this->tools->definitions();

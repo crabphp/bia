@@ -24,6 +24,7 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
 {
     private ?\PDO $pdo = null;
     private ?\PDOStatement $recordStatement = null;
+    private bool $prunedRequests = false;
     /** @var array<string, int> The sessions this process holds, and how many times over. */
     private array $leased = [];
 
@@ -50,7 +51,7 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
     public function append(string $sessionId, Message|Compaction|Pruning $payload): Entry
     {
         $pdo = $this->open();
-        $pdo->beginTransaction();
+        $pdo->exec('BEGIN IMMEDIATE');
         try {
             $head = $pdo->prepare('SELECT head FROM sessions WHERE id = ?');
             $head->execute([$sessionId]);
@@ -75,10 +76,10 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
             ]);
             $id = (int) $pdo->lastInsertId();
             $pdo->prepare('UPDATE sessions SET head = ?, updated_at = ? WHERE id = ?')->execute([$id, $now, $sessionId]);
-            $pdo->commit();
+            $pdo->exec('COMMIT');
             return new Entry($id, $parent, $payload, $now);
         } catch (\Throwable $error) {
-            $pdo->rollBack();
+            $pdo->exec('ROLLBACK');
             throw $error;
         }
     }
@@ -357,7 +358,19 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
         }
         if (is_dir('/proc/self')) {
             $command = @file_get_contents("/proc/{$pid}/cmdline");
-            return is_string($command) && str_contains($command, 'bia');
+            if (!is_string($command) || $command === '') {
+                return false;
+            }
+            foreach (array_slice(explode("\0", $command), 0, 3) as $arg) {
+                if ($arg === '') {
+                    continue;
+                }
+                $base = basename($arg);
+                if ($base === 'bia' || $base === 'bia.phar' || str_starts_with($base, 'bia-')) {
+                    return true;
+                }
+            }
+            return false;
         }
         if (function_exists('posix_kill')) {
             return posix_kill($pid, 0) || posix_get_last_error() === 1; // EPERM: it runs, as another user
@@ -367,6 +380,19 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
 
     public function close(): void
     {
+        if ($this->pdo !== null && $this->leased !== []) {
+            $pid = (int) getmypid();
+            $statement = $this->pdo->prepare('DELETE FROM session_leases WHERE session_id = ? AND pid = ?');
+            foreach (array_keys($this->leased) as $sessionId) {
+                try {
+                    $statement->execute([$sessionId, $pid]);
+                } catch (\Throwable) {
+                }
+            }
+        }
+        $this->leased = [];
+        $this->recordStatement = null;
+        $this->prunedRequests = false;
         $this->pdo = null;
     }
 
@@ -383,6 +409,9 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
             \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
             \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
         ]);
+        if ($this->path !== ':memory:') {
+            @chmod($this->path, 0600);
+        }
         $pdo->exec('PRAGMA journal_mode = WAL');
         $pdo->exec('PRAGMA synchronous = NORMAL');
         $pdo->exec('PRAGMA busy_timeout = 2500');
@@ -392,7 +421,6 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
         $this->migrateExecutions($pdo);
         $this->migrateTitle($pdo);
         $this->migrateLeases($pdo);
-        $pdo->prepare('DELETE FROM requests WHERE at < ?')->execute([time() - self::USAGE_DAYS * 86400]);
         return $this->pdo = $pdo;
     }
 
@@ -405,14 +433,18 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
         if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() >= 4) {
             return;
         }
-        $pdo->beginTransaction();
+        $pdo->exec('BEGIN IMMEDIATE');
         try {
+            if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() >= 4) {
+                $pdo->exec('COMMIT');
+                return;
+            }
             $pdo->exec('ALTER TABLE sessions ADD COLUMN recap TEXT');
             $pdo->exec('ALTER TABLE sessions ADD COLUMN recap_head INTEGER');
             $pdo->exec('PRAGMA user_version = 4');
-            $pdo->commit();
+            $pdo->exec('COMMIT');
         } catch (\Throwable $error) {
-            $pdo->rollBack();
+            $pdo->exec('ROLLBACK');
             throw $error;
         }
     }
@@ -427,8 +459,12 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
         if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() >= 5) {
             return;
         }
-        $pdo->beginTransaction();
+        $pdo->exec('BEGIN IMMEDIATE');
         try {
+            if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() >= 5) {
+                $pdo->exec('COMMIT');
+                return;
+            }
             $pdo->exec(<<<'SQL'
                 CREATE TABLE IF NOT EXISTS tool_executions (
                     id TEXT PRIMARY KEY,
@@ -447,9 +483,9 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
                 SQL);
             $pdo->exec('CREATE INDEX IF NOT EXISTS tool_executions_session ON tool_executions(session_id, recorded, started_at)');
             $pdo->exec('PRAGMA user_version = 5');
-            $pdo->commit();
+            $pdo->exec('COMMIT');
         } catch (\Throwable $error) {
-            $pdo->rollBack();
+            $pdo->exec('ROLLBACK');
             throw $error;
         }
     }
@@ -506,8 +542,12 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
         if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() >= 3) {
             return;
         }
-        $pdo->beginTransaction();
+        $pdo->exec('BEGIN IMMEDIATE');
         try {
+            if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() >= 3) {
+                $pdo->exec('COMMIT');
+                return;
+            }
             $pdo->exec(<<<'SQL'
                 CREATE TABLE IF NOT EXISTS requests (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -534,9 +574,9 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
                     AND json_extract(e.data, '$.meta.usage') IS NOT NULL
                 SQL);
             $pdo->exec('PRAGMA user_version = 3');
-            $pdo->commit();
+            $pdo->exec('COMMIT');
         } catch (\Throwable $error) {
-            $pdo->rollBack();
+            $pdo->exec('ROLLBACK');
             throw $error;
         }
     }
@@ -548,7 +588,12 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
      */
     public function record(array $request): void
     {
-        ($this->recordStatement ??= $this->open()->prepare(
+        $pdo = $this->open();
+        if (!$this->prunedRequests) {
+            $this->prunedRequests = true;
+            $pdo->prepare('DELETE FROM requests WHERE at < ?')->execute([time() - self::USAGE_DAYS * 86400]);
+        }
+        ($this->recordStatement ??= $pdo->prepare(
             'INSERT INTO requests (at, model, input, cached, output, first_ms, total_ms) VALUES (?, ?, ?, ?, ?, ?, ?)',
         ))->execute([
             $request['at'], $request['model'], $request['input'], $request['cached'], $request['output'], $request['first_ms'], $request['total_ms'],
@@ -615,8 +660,12 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
         if ($version >= 2) {
             return;
         }
-        $pdo->beginTransaction();
+        $pdo->exec('BEGIN IMMEDIATE');
         try {
+            if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() >= 2) {
+                $pdo->exec('COMMIT');
+                return;
+            }
             $hadMessages = (bool) $pdo->query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'")->fetchColumn();
             $hadSessions = (bool) $pdo->query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'")->fetchColumn();
             if ($hadSessions) {
@@ -652,9 +701,9 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
                 $pdo->exec('DROP TABLE sessions_v1');
             }
             $pdo->exec('PRAGMA user_version = 2');
-            $pdo->commit();
+            $pdo->exec('COMMIT');
         } catch (\Throwable $error) {
-            $pdo->rollBack();
+            $pdo->exec('ROLLBACK');
             throw $error;
         }
     }

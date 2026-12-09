@@ -181,7 +181,10 @@ final class Shells
         $timers['reap'] = $loop->delay(0.001, $reap);
         $timers['timeout'] = $loop->delay($timeout, static fn () => $end('timeout'));
         $until = null; // when it goes on in the background, once the user has written
-        $handover = static function () use ($handOver, $end, &$until): void {
+        $handover = function () use ($handOver, $end, &$until): void {
+            if ($this->runningCount() >= self::MOST) {
+                return;
+            }
             $left = $handOver();
             if ($left !== null) {
                 $until = min($until ?? INF, microtime(true) + $left);
@@ -227,6 +230,7 @@ final class Shells
      */
     private function adopt(Process $process, string $command): int
     {
+        $this->pruneFinished();
         $id = ++$this->last;
         $this->shells[$id] = ['process' => $process, 'command' => $command, 'started' => microtime(true), 'unread' => '', 'dropped' => 0, 'exit' => null, 'done' => false];
         $keep = function (string $bytes) use ($id): void {
@@ -246,6 +250,20 @@ final class Shells
         });
         $this->changed();
         return $id;
+    }
+
+    private function runningCount(): int
+    {
+        return count(array_filter($this->shells, static fn (array $shell): bool => !$shell['done']));
+    }
+
+    private function pruneFinished(): void
+    {
+        $finished = array_keys(array_filter($this->shells, static fn (array $shell): bool => $shell['done']));
+        while (count($finished) > self::MOST) {
+            $oldest = array_shift($finished);
+            unset($this->shells[$oldest]);
+        }
     }
 
     /**

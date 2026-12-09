@@ -137,9 +137,11 @@ final readonly class OpenAiCompatibleModel implements Model
         $finishReason = 'stop';
         $raw = [];
         $toolBuffers = [];
+        $completed = false;
         foreach ($response->events() as $event) {
             $cancellation?->throwIfCancelled();
             if ($event->data === '[DONE]') {
+                $completed = true;
                 break;
             }
             $data = json_decode($event->data, true);
@@ -147,7 +149,7 @@ final readonly class OpenAiCompatibleModel implements Model
                 continue;
             }
             if (isset($data['error'])) {
-                throw ModelException::fromAnswer(500, $event->data);
+                throw self::streamError($data['error'], $event->data);
             }
             $raw = $data;
             $delta = self::text($data);
@@ -169,7 +171,11 @@ final readonly class OpenAiCompatibleModel implements Model
             $reason = $data['choices'][0]['finish_reason'] ?? null;
             if (is_string($reason) && $reason !== '') {
                 $finishReason = $reason;
+                $completed = true;
             }
+        }
+        if (!$completed) {
+            throw new ModelException('The model stream ended before completion.', 502);
         }
         $toolCalls = array_map(
             static fn (array $buffer): ToolCall => self::call($buffer['id'], $buffer['name'], $buffer['arguments']),
@@ -379,9 +385,11 @@ final readonly class OpenAiCompatibleModel implements Model
         $outputItems = [];
         /** @var array<string, array{id: string, name: string, arguments: string}> $toolBuffers */
         $toolBuffers = [];
+        $completed = false;
         foreach ($response->events() as $event) {
             $cancellation?->throwIfCancelled();
             if ($event->data === '[DONE]') {
+                $completed = true;
                 break;
             }
             $data = json_decode($event->data, true);
@@ -391,11 +399,11 @@ final readonly class OpenAiCompatibleModel implements Model
             $raw = $data;
             $type = is_string($data['type'] ?? null) ? $data['type'] : $event->name;
             if (isset($data['error']) && $type !== 'response.failed') {
-                throw ModelException::fromAnswer(500, $event->data);
+                throw self::streamError($data['error'], $event->data);
             }
             if ($type === 'response.failed') {
-                $message = self::responseError($data);
-                throw new ModelException($message, 500);
+                $errorPayload = is_array($data['response']['error'] ?? null) ? $data['response']['error'] : ($data['error'] ?? null);
+                throw self::streamError($errorPayload, $event->data, self::responseError($data));
             }
 
             if ($type === 'response.output_text.delta') {
@@ -418,8 +426,8 @@ final readonly class OpenAiCompatibleModel implements Model
                 self::collectResponsesOutput($data['response'], $toolBuffers);
                 self::collectResponsesItems(self::responsesOutput($data['response']), $outputItems);
                 $responseData = $data['response'];
-                if ($usage === []) {
-                    $usage = self::usage($responseData['usage'] ?? null);
+                if (($responseUsage = self::usage($responseData['usage'] ?? null)) !== []) {
+                    $usage = $responseUsage;
                 }
                 if ($text === '' && ($completeText = self::responsesText($responseData)) !== '') {
                     $text = $completeText;
@@ -442,12 +450,16 @@ final readonly class OpenAiCompatibleModel implements Model
                 $usage = self::usage($data['usage']);
             }
             if (in_array($type, ['response.completed', 'response.incomplete', 'response.cancelled'], true)) {
+                $completed = true;
                 $finishReason = match ($type) {
                     'response.completed' => 'stop',
                     'response.incomplete' => 'length',
                     default => 'cancelled',
                 };
             }
+        }
+        if (!$completed) {
+            throw new ModelException('The model stream ended before completion.', 502);
         }
 
         $toolCalls = array_map(
@@ -869,6 +881,29 @@ final readonly class OpenAiCompatibleModel implements Model
             [],
             "The arguments for {$name} were not a valid JSON object; send the call again with complete arguments.",
         );
+    }
+
+    /**
+     * Classifies an error payload received inside an SSE stream so client/context
+     * errors are not misclassified as transient HTTP 500s.
+     */
+    private static function streamError(mixed $error, string $raw, ?string $fallbackMessage = null): ModelException
+    {
+        $code = is_array($error) ? strtolower((string) ($error['code'] ?? $error['type'] ?? '')) : '';
+        $status = is_array($error) && isset($error['status']) && is_numeric($error['status']) ? (int) $error['status'] : 0;
+        if ($status < 400 || $status > 599) {
+            $status = match (true) {
+                $code === 'rate_limit_exceeded' || $code === 'insufficient_quota' => 429,
+                str_contains($code, 'context_length') || str_contains($code, 'invalid_request') || str_contains($code, 'bad_request') => 400,
+                preg_match('/context[_ ]length|context window|maximum context|too many tokens|prompt is too long|reduce the length/i', $raw) === 1 => 400,
+                default => 500,
+            };
+        }
+        $exception = ModelException::fromAnswer($status, $raw);
+        if ($fallbackMessage !== null && $fallbackMessage !== '' && str_ends_with($exception->getMessage(), trim($raw))) {
+            return new ModelException($fallbackMessage, $exception->status, $exception->contextOverflow, $exception->retryAfter);
+        }
+        return $exception;
     }
 
     /**

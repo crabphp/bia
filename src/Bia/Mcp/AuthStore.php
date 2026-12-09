@@ -32,16 +32,18 @@ final readonly class AuthStore
      */
     public function put(string $key, array $entry): void
     {
-        $all = $this->load();
-        $all[$key] = $entry;
-        $this->save($all);
+        $this->mutate(static function (array $all) use ($key, $entry): array {
+            $all[$key] = $entry;
+            return $all;
+        });
     }
 
     public function forget(string $key): void
     {
-        $all = $this->load();
-        unset($all[$key]);
-        $this->save($all);
+        $this->mutate(static function (array $all) use ($key): array {
+            unset($all[$key]);
+            return $all;
+        });
     }
 
     /**
@@ -49,23 +51,59 @@ final readonly class AuthStore
      */
     private function load(): array
     {
-        $data = is_file($this->path) ? json_decode((string) file_get_contents($this->path), true) : null;
+        if (!is_file($this->path)) {
+            return [];
+        }
+        $handle = @fopen($this->path, 'rb');
+        if ($handle === false) {
+            return [];
+        }
+        try {
+            flock($handle, LOCK_SH);
+            $raw = stream_get_contents($handle);
+        } finally {
+            flock($handle, LOCK_UN);
+            fclose($handle);
+        }
+        $data = is_string($raw) ? json_decode($raw, true) : null;
         return is_array($data) ? $data : [];
     }
 
     /**
-     * @param array<string, mixed> $all
+     * @param \Closure(array<string, mixed>): array<string, mixed> $change
      */
-    private function save(array $all): void
+    private function mutate(\Closure $change): void
     {
         if (!is_dir(dirname($this->path))) {
             @mkdir(dirname($this->path), 0700, true);
         }
-        // Made unreadable to others before anything secret is in it.
-        if (!is_file($this->path)) {
-            touch($this->path);
+        $previous = umask(0077);
+        try {
+            $handle = fopen($this->path, 'c+b');
+        } finally {
+            umask($previous);
         }
-        @chmod($this->path, 0600);
-        file_put_contents($this->path, json_encode($all, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), LOCK_EX);
+        if ($handle === false) {
+            throw new \RuntimeException("Could not open {$this->path}.");
+        }
+        try {
+            @chmod($this->path, 0600);
+            flock($handle, LOCK_EX);
+            rewind($handle);
+            $raw = stream_get_contents($handle);
+            $data = is_string($raw) && $raw !== '' ? json_decode($raw, true) : null;
+            $all = $change(is_array($data) ? $data : []);
+            $encoded = json_encode($all, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            if (!is_string($encoded)) {
+                throw new \RuntimeException('Could not encode OAuth auth store.');
+            }
+            rewind($handle);
+            ftruncate($handle, 0);
+            fwrite($handle, $encoded);
+            fflush($handle);
+        } finally {
+            flock($handle, LOCK_UN);
+            fclose($handle);
+        }
     }
 }

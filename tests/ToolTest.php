@@ -53,13 +53,18 @@ final class ToolTest extends TestCase
         ], $context);
         self::assertTrue($mode->ok, 'A change of mode alone names its file in the header: ' . $mode->text);
         clearstatcache();
-        self::assertSame(0755, fileperms($root . '/a.txt') & 0777);
+        self::assertSame(0777 & ~umask(), fileperms($root . '/a.txt') & 0777);
 
         try {
             $patch->execute(['patch' => "diff --git a/../x b/../x\nold mode 100644\nnew mode 100755\n"], $context);
             self::fail('A header outside the workspace is refused too.');
         } catch (\InvalidArgumentException) {
         }
+
+        $symlink = $patch->execute([
+            'patch' => "diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+/etc/passwd\n",
+        ], $context);
+        self::assertFalse($symlink->ok, 'A patch creating a symlink is rejected.');
 
         $this->expectException(\InvalidArgumentException::class);
         $patch->execute([

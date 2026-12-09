@@ -367,7 +367,15 @@ final class Headless
                 ($this->mcp['manager'] ?? null)?->ready(min(5.0, (float) $this->config->get('mcp.startup_timeout', 5.0)));
             }
             $this->plugins?->emit('turn.start', ['text' => $text]);
-            $result = $agent->run($sessionId, $text, $this->system, $cancellation, $this->steer(...), $images);
+            $result = $agent->run(
+                $sessionId,
+                $text,
+                $this->system,
+                $cancellation,
+                $this->steer(...),
+                $images,
+                steered: fn (): ?float => $this->steering !== [] ? \Bia\Tool\Shells::GRACE : null,
+            );
             $this->plugins?->emit('turn.done', ['text' => $result->text]);
         }, named: true);
     }

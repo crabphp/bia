@@ -1,10 +1,30 @@
 # Changelog
 
-## Unreleased
+## 0.1.15 (2026-12-09)
 
 - Diary notes are kept to one short line, under 150 characters, with
   details in a project memory, so the last two days fit in the prompt
   whole instead of being cut.
+- MCP OAuth validates discovery, authorization, token and registration
+  URLs (requiring `https://` and blocking loopback/private IPs for
+  remote servers), closes open callback sockets on exit, and compares
+  `state` with `hash_equals()`.
+- `config.php` temp files are created with `0600` permissions before
+  rename, `bia.sqlite` enforces `0600`, `AuthStore` locks reads and
+  writes with `flock`, `ConfigFile` tracks `{}` brace depth, and
+  `/reload` invalidates opcache before requiring `config.php`.
+- `apply_patch` rejects symlink mode (`120000`) patches and pins
+  `git apply --directory` when the workspace is inside a parent git
+  repository.
+- SSE stream errors and `response.failed` events preserve 400 /
+  context-overflow / 429 status instead of hardcoding 500, premature
+  SSE EOF fails as a retryable stream error instead of persisting a
+  truncated reply, and `Agent` resets its overflow-compaction retry
+  flag on each turn.
+- Fixed a subagent concurrency slot leak on cancellation, switched
+  `SqliteStore` writes and migrations to `BEGIN IMMEDIATE`, tightened
+  `/proc` lease checks, enforced `Shells::MOST` on handover, and wired
+  steering shell-backgrounding into `bia --stdio` (`Headless`).
 
 ## 0.1.14 (2026-12-06)
 

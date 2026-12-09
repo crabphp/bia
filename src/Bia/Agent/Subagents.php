@@ -220,15 +220,27 @@ final class Subagents
             return;
         }
         $suspension = EventLoop::current()->getSuspension();
-        $this->queue[] = $suspension;
-        $unsubscribe = $cancel->subscribe(function (\Throwable $reason) use ($suspension): void {
-            $this->queue = array_values(array_filter($this->queue, static fn ($waiting): bool => $waiting !== $suspension));
-            $suspension->throw($reason);
+        $entry = (object) ['suspension' => $suspension, 'handed' => false];
+        $this->queue[] = $entry;
+        $unsubscribe = $cancel->subscribe(function (\Throwable $reason) use ($entry): void {
+            $this->queue = array_values(array_filter($this->queue, static fn ($waiting): bool => $waiting !== $entry));
+            if (!$entry->handed) {
+                $entry->suspension->throw($reason);
+            }
         });
         try {
             $suspension->suspend(); // the slot is handed over by release(), already counted
+        } catch (\Throwable $error) {
+            if ($entry->handed) {
+                $this->release();
+            }
+            throw $error;
         } finally {
             $unsubscribe();
+        }
+        if ($cancel->isCancelled()) {
+            $this->release();
+            $cancel->throwIfCancelled();
         }
     }
 
@@ -236,7 +248,8 @@ final class Subagents
     {
         $next = array_shift($this->queue);
         if ($next !== null) {
-            $next->resume(); // the slot passes on, so the count stays
+            $next->handed = true;
+            $next->suspension->resume(); // the slot passes on, so the count stays
             return;
         }
         $this->working--;

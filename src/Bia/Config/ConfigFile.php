@@ -34,11 +34,16 @@ final class ConfigFile
             throw new \RuntimeException("Cannot create {$directory}.");
         }
         $temporary = $this->path . '.' . bin2hex(random_bytes(4));
-        if (file_put_contents($temporary, $changed) === false || !rename($temporary, $this->path)) {
+        $previous = umask(0077);
+        try {
+            $written = file_put_contents($temporary, $changed);
+        } finally {
+            umask($previous);
+        }
+        if ($written === false || !@chmod($temporary, 0600) || !rename($temporary, $this->path)) {
             @unlink($temporary);
             throw new \RuntimeException("Could not write {$this->path}.");
         }
-        @chmod($this->path, 0600); // it may hold keys
     }
 
     /**
@@ -106,9 +111,9 @@ final class ConfigFile
         for ($index = $open + 1; $index < $count; $index++) {
             $token = $tokens[$index];
             if (is_string($token)) {
-                if ($token === '[' || $token === '(') {
+                if ($token === '[' || $token === '(' || $token === '{') {
                     $depth++;
-                } elseif ($token === ']' || $token === ')') {
+                } elseif ($token === ']' || $token === ')' || $token === '}') {
                     if ($depth === 0) {
                         return null; // the array ended
                     }
@@ -129,9 +134,9 @@ final class ConfigFile
             for ($end = $start; $end < $count; $end++) {
                 $part = $tokens[$end];
                 if (is_string($part)) {
-                    if ($part === '[' || $part === '(') {
+                    if ($part === '[' || $part === '(' || $part === '{') {
                         $inner++;
-                    } elseif ($part === ']' || $part === ')') {
+                    } elseif ($part === ']' || $part === ')' || $part === '}') {
                         if ($inner === 0) {
                             break;
                         }

@@ -59,7 +59,7 @@ final class OAuth
      */
     public function challenged(string $wwwAuthenticate): void
     {
-        if (preg_match('/resource_metadata="([^"]+)"/', $wwwAuthenticate, $m) === 1) {
+        if (preg_match('/resource_metadata="([^"]+)"/', $wwwAuthenticate, $m) === 1 && $this->safeUrl($m[1])) {
             $entry = $this->entry();
             $entry['resource_metadata'] = $m[1];
             $this->store->put($this->key(), $entry);
@@ -152,10 +152,17 @@ final class OAuth
                 'resource' => $this->server->url,
             ], static fn ($value): bool => $value !== null && $value !== '');
             $endpoint = (string) $metadata['authorization_endpoint'];
+            if (!$this->safeUrl($endpoint)) {
+                throw new \RuntimeException('the authorization server returned an unsafe authorization endpoint');
+            }
+            $tokenEndpoint = (string) $metadata['token_endpoint'];
+            if (!$this->safeUrl($tokenEndpoint)) {
+                throw new \RuntimeException('the authorization server returned an unsafe token endpoint');
+            }
             $address = $endpoint . (str_contains($endpoint, '?') ? '&' : '?') . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
 
             $code = $this->await($listener, $redirect, $state, $address, $open, $cancellation);
-            $tokens = $this->token((string) $metadata['token_endpoint'], $client, [
+            $tokens = $this->token($tokenEndpoint, $client, [
                 'grant_type' => 'authorization_code',
                 'code' => $code,
                 'redirect_uri' => $redirect,
@@ -185,13 +192,19 @@ final class OAuth
         $origin = ($url['scheme'] ?? 'https') . '://' . ($url['host'] ?? '') . (isset($url['port']) ? ':' . $url['port'] : '');
         $path = rtrim((string) ($url['path'] ?? ''), '/');
         $resource = [];
-        foreach (array_filter([$resourceMetadata, $path !== '' ? "{$origin}/.well-known/oauth-protected-resource{$path}" : null, "{$origin}/.well-known/oauth-protected-resource"]) as $where) {
+        $candidates = array_filter([
+            $resourceMetadata !== null && $this->safeUrl($resourceMetadata) ? $resourceMetadata : null,
+            $path !== '' ? "{$origin}/.well-known/oauth-protected-resource{$path}" : null,
+            "{$origin}/.well-known/oauth-protected-resource",
+        ]);
+        foreach ($candidates as $where) {
             if (($found = $this->getJson($where)) !== null) {
                 $resource = $found;
                 break;
             }
         }
-        $issuer = is_string($resource['authorization_servers'][0] ?? null) ? rtrim($resource['authorization_servers'][0], '/') : $origin;
+        $candidateIssuer = is_string($resource['authorization_servers'][0] ?? null) ? rtrim($resource['authorization_servers'][0], '/') : null;
+        $issuer = $candidateIssuer !== null && $this->safeUrl($candidateIssuer) ? $candidateIssuer : $origin;
         $issuerUrl = parse_url($issuer);
         $issuerOrigin = ($issuerUrl['scheme'] ?? 'https') . '://' . ($issuerUrl['host'] ?? '') . (isset($issuerUrl['port']) ? ':' . $issuerUrl['port'] : '');
         $issuerPath = rtrim((string) ($issuerUrl['path'] ?? ''), '/');
@@ -237,6 +250,9 @@ final class OAuth
         $endpoint = $metadata['registration_endpoint'] ?? null;
         if (!is_string($endpoint)) {
             throw new \RuntimeException('the server needs a client id: set oauth.clientId for it in mcp.json');
+        }
+        if (!$this->safeUrl($endpoint)) {
+            throw new \RuntimeException('the authorization server returned an unsafe registration endpoint');
         }
         $response = $this->http->timeout($this->timeout)->request('POST', $endpoint, headers: ['Accept' => 'application/json'], json: [
             'client_name' => 'Bia',
@@ -359,15 +375,17 @@ final class OAuth
             stream_set_blocking($connection, false);
             $request = '';
             $id = (int) $connection;
-            $readers[$id] = $loop->onReadable($connection, static function () use ($connection, $finish, $loop, &$readers, $id, &$request): void {
+            $watcherId = $loop->onReadable($connection, static function () use ($connection, $finish, $loop, &$readers, $id, &$request): void {
                 $chunk = @fread($connection, 8192);
                 $request .= (string) $chunk;
                 $ended = $chunk === false || ($chunk === '' && feof($connection));
                 if (!str_contains($request, "\r\n") && !$ended && strlen($request) < 8192) {
                     return; // the request line is not all here yet
                 }
-                $loop->cancel($readers[$id]);
-                unset($readers[$id]);
+                if (isset($readers[$id])) {
+                    $loop->cancel($readers[$id]['watcher']);
+                    unset($readers[$id]);
+                }
                 $target = preg_match('#^GET (\S+) HTTP/#', $request, $m) === 1 ? $m[1] : '';
                 parse_str((string) parse_url($target, PHP_URL_QUERY), $query);
                 $mine = str_starts_with($target, '/callback') && (isset($query['code']) || isset($query['error']));
@@ -380,16 +398,26 @@ final class OAuth
                     $finish(array_map('strval', array_filter($query, 'is_scalar')));
                 }
             });
+            $readers[$id] = ['watcher' => $watcherId, 'socket' => $connection];
         });
-        $timer = $loop->delay(self::LOGIN_TIME, static fn () => $suspension->throw(new \RuntimeException('the login was not finished within ' . (int) (self::LOGIN_TIME / 60) . ' minutes')));
-        $unsubscribe = $cancellation?->subscribe(static fn (\Throwable $error) => $suspension->throw($error));
+        $fail = static function (\Throwable $error) use ($suspension, &$settled): void {
+            if (!$settled) {
+                $settled = true;
+                $suspension->throw($error);
+            }
+        };
+        $timer = $loop->delay(self::LOGIN_TIME, static fn () => $fail(new \RuntimeException('the login was not finished within ' . (int) (self::LOGIN_TIME / 60) . ' minutes')));
+        $unsubscribe = $cancellation?->subscribe($fail);
         try {
             $open($address);
             $query = $suspension->suspend();
         } finally {
             $loop->cancel($watcher);
             foreach ($readers as $reader) {
-                $loop->cancel($reader); // a connection still sending gives up with the listener
+                $loop->cancel($reader['watcher']); // a connection still sending gives up with the listener
+                if (is_resource($reader['socket'])) {
+                    @fclose($reader['socket']);
+                }
             }
             $loop->cancel($timer);
             if ($unsubscribe !== null) {
@@ -399,10 +427,56 @@ final class OAuth
         if (isset($query['error'])) {
             throw new \RuntimeException('the login was refused: ' . ($query['error_description'] ?? $query['error']));
         }
-        if (($query['state'] ?? null) !== $state) {
+        if (!hash_equals($state, (string) ($query['state'] ?? ''))) {
             throw new \RuntimeException('the login came back with the wrong state; it may not have been yours, so it was not used');
         }
         return (string) ($query['code'] ?? '');
+    }
+
+    /**
+     * Checks that an OAuth discovery or browser URL uses a safe scheme and,
+     * for non-loopback MCP servers, does not target loopback or private IPs.
+     */
+    private function safeUrl(string $url): bool
+    {
+        $parts = parse_url($url);
+        if (!is_array($parts)) {
+            return false;
+        }
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = strtolower(trim((string) ($parts['host'] ?? ''), '[]'));
+        if ($host === '') {
+            return false;
+        }
+        $serverHost = strtolower(trim((string) (parse_url($this->server->url, PHP_URL_HOST) ?? ''), '[]'));
+        $serverIsLoopback = self::isLoopbackHost($serverHost);
+        $targetIsLoopback = self::isLoopbackHost($host);
+
+        if ($scheme === 'http') {
+            return $serverIsLoopback && $targetIsLoopback;
+        }
+        if ($scheme !== 'https') {
+            return false;
+        }
+        if (!$serverIsLoopback) {
+            if ($targetIsLoopback) {
+                return false;
+            }
+            if (filter_var($host, FILTER_VALIDATE_IP) !== false
+                && filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static function isLoopbackHost(string $host): bool
+    {
+        return $host === 'localhost'
+            || str_ends_with($host, '.localhost')
+            || $host === '127.0.0.1'
+            || $host === '::1'
+            || str_starts_with($host, '127.');
     }
 
     /**

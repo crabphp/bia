@@ -909,6 +909,9 @@ final readonly class Config
         if (trim((string) file_get_contents($path)) === '') {
             return []; // A blank file sets nothing.
         }
+        if (function_exists('opcache_invalidate')) {
+            @opcache_invalidate($path, true);
+        }
         $values = require $path;
         if (!is_array($values)) {
             throw new \InvalidArgumentException("{$path} must return a configuration array.");
