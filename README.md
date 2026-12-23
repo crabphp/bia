@@ -767,6 +767,9 @@ so it is read as data and may set only `model.name`, `model.context_window`,
 }
 ```
 
+A project may make a permission stricter than yours, `auto` to `ask` or `deny`,
+never looser: what you want to be asked about, a repository cannot turn off.
+
 A project file that sets anything else, such as `model.base_url`, is refused
 with the offending keys named. `bia init` creates one.
 

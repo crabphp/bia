@@ -87,6 +87,8 @@ final class Chat
     /** @var list<string> */
     private array $steering = [];
     private ?\Closure $confirming = null;
+    /** Calls of one step run together: their questions are asked in turn. */
+    private readonly OneAtATime $asking;
     private string $notice = '';
     private float $noticeUntil = 0.0;
     private float $exitArmed = 0.0;
@@ -185,6 +187,7 @@ final class Chat
         // What runs in the background shows under the input as it starts and ends.
         $this->shells?->onChange(fn () => $this->draw());
         $this->naming = $sessions instanceof \Bia\Session\SqliteStore ? new \Bia\Session\Naming($sessions) : null;
+        $this->asking = new OneAtATime();
         $this->away = new RecapSchedule(microtime(true));
         $this->stats = new Stats();
         $this->editor = new Editor($this->history->load());
@@ -256,9 +259,17 @@ final class Chat
      */
     public function choose(string $question, array $options): string|false|null
     {
+        $cancellation = $this->turn ?? $this->pluginRun;
+        return $this->asking->run(fn (): string|false|null => $this->askChoice($question, $options, $cancellation), $cancellation);
+    }
+
+    /**
+     * @param list<array{label: string, detail: string}> $options
+     */
+    private function askChoice(string $question, array $options, ?Cancellation $cancellation): string|false|null
+    {
         $timeout = (float) $this->config->get('tools.ask_timeout', 120);
         $loop = EventLoop::current();
-        $cancellation = $this->turn ?? $this->pluginRun;
         $timers = [];
         try {
             $answer = Async::await($loop, function (\Closure $resume) use ($loop, $timeout, $question, $options, &$timers): void {
@@ -333,6 +344,11 @@ final class Chat
     public function confirm(string $question): bool
     {
         $cancellation = $this->turn ?? $this->pluginRun;
+        return $this->asking->run(fn (): bool => $this->askConfirm($question, $cancellation), $cancellation);
+    }
+
+    private function askConfirm(string $question, ?Cancellation $cancellation): bool
+    {
         try {
             $answer = Async::await(EventLoop::current(), function (\Closure $resume) use ($question): void {
                 $this->confirming = $resume;

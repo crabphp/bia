@@ -9,6 +9,7 @@ use Bia\Contracts\Entry;
 use Bia\Contracts\Message;
 use Bia\Contracts\Model;
 use Bia\Contracts\ModelRequest;
+use Bia\Contracts\ModelResult;
 use Bia\Contracts\ToolDefinition;
 use Crab\Engine\Async\Cancellation;
 
@@ -143,9 +144,11 @@ final readonly class Compactor
     /**
      * Summarizes everything before the kept recent messages.
      *
+     * @param (\Closure(\Closure(): ModelResult): ModelResult)|null $persist Sends the request, trying again
+     *        after a failure that may pass; sent once when none is given.
      * @return Compaction|null Null when there is nothing old enough to summarize.
      */
-    public function compact(Context $context, int $tokensBefore, ?Cancellation $cancellation = null): ?Compaction
+    public function compact(Context $context, int $tokensBefore, ?Cancellation $cancellation = null, ?\Closure $persist = null): ?Compaction
     {
         $cut = $this->cut($context);
         if ($cut === null) {
@@ -153,14 +156,12 @@ final readonly class Compactor
         }
         $older = array_slice($context->items, 0, $cut);
         $transcript = self::transcript(array_map(static fn (array $item): Message => $item[1], $older), ($this->contextWindow - $this->reserveTokens) * 3);
-        $result = $this->model->stream(
-            new ModelRequest($this->modelName, [
-                Message::system('You summarize a coding session between a user and a coding agent, for the agent to continue from.'),
-                Message::user("<conversation>\n{$transcript}\n</conversation>\n\n" . self::INSTRUCTIONS),
-            ], [], $this->options),
-            static function (): void {},
-            $cancellation,
-        );
+        $request = new ModelRequest($this->modelName, [
+            Message::system('You summarize a coding session between a user and a coding agent, for the agent to continue from.'),
+            Message::user("<conversation>\n{$transcript}\n</conversation>\n\n" . self::INSTRUCTIONS),
+        ], [], $this->options);
+        $send = fn (): ModelResult => $this->model->stream($request, static function (): void {}, $cancellation);
+        $result = $persist !== null ? $persist($send) : $send();
         $summary = trim($result->text);
         if ($summary === '') {
             throw new \RuntimeException('The model returned an empty summary; the conversation was not compacted.');

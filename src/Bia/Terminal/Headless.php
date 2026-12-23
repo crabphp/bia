@@ -51,6 +51,8 @@ final class Headless
     /** @var (\Closure(mixed=): void)|null Told when no turn runs any more, once the input has ended. */
     private ?\Closure $settled = null;
     private int $questions = 0;
+    /** Calls of one step run together: their questions are asked in turn. */
+    private readonly OneAtATime $asking;
     /** Whether the MCP servers were waited for, before the first turn. */
     private bool $serversReady = false;
     private readonly ?Naming $naming;
@@ -79,6 +81,7 @@ final class Headless
         mixed $output = null,
     ) {
         $this->naming = $sessions instanceof SqliteStore ? new Naming($sessions) : null;
+        $this->asking = new OneAtATime();
         $this->input = $input ?? STDIN;
         $this->output = $output ?? STDOUT;
     }
@@ -130,6 +133,15 @@ final class Headless
      */
     public function choose(string $question, array $options): string|false|null
     {
+        $cancellation = $this->turn ?? $this->command;
+        return $this->asking->run(fn (): string|false|null => $this->question($question, $options, $cancellation), $cancellation);
+    }
+
+    /**
+     * @param list<array{label: string, detail: string}> $options
+     */
+    private function question(string $question, array $options, ?Cancellation $cancellation): string|false|null
+    {
         $loop = EventLoop::current();
         $timeout = (float) $this->config->get('tools.ask_timeout', 120);
         $id = ++$this->questions;
@@ -146,7 +158,7 @@ final class Headless
                 if ($timeout > 0) {
                     $timer = $loop->delay($timeout, static fn () => $resume(false));
                 }
-            }, $this->turn ?? $this->command);
+            }, $cancellation);
             return is_string($answer) || $answer === false ? $answer : null;
         } finally {
             $this->answering = null;

@@ -170,13 +170,14 @@ final readonly class Agent
         // upload tool until a newer user message carries another one.
         $attachments = $images !== [] ? $images : self::lastImages($entries);
         $stepped = false;
+        // Whether this step's request was compacted for already: refused again after it, it is given up on.
+        $retried = false;
         $this->inspection?->turn();
         /** @var array<string, int> How often each call has given each result, this turn. */
         $repeats = [];
 
         // No step cap: keep working until the model finishes, cancellation or an error.
         for ($turn = 0; ; $turn++) {
-            $retried = false;
             $cancellation?->throwIfCancelled();
             // Asked each step: an MCP server that connected meanwhile brings its tools to the next one.
             $definitions = $this->tools->definitions();
@@ -200,7 +201,7 @@ final readonly class Agent
                 $rested = $turn === 0 ? $idle : 0.0;
                 // Room is made by pruning old tool results when that is enough, which asks no model; else by a summary.
                 if ($this->compactor->needed($tokens, $rested)
-                    && ($entry = $this->prune($sessionId, $context, $tokens, $rested) ?? $this->compactEntries($sessionId, $context, $tokens, $cancellation)) !== null) {
+                    && ($entry = $this->prune($sessionId, $context, $tokens, $rested) ?? $this->compactEntries($sessionId, $context, $tokens, $cancellation, invested: $continued || $turn > 0)) !== null) {
                     $entries[] = $entry;
                     $context = Context::build($entries);
                 }
@@ -218,7 +219,7 @@ final readonly class Agent
                     throw $error;
                 }
                 $retried = true;
-                $entry = $this->compactEntries($sessionId, $context, $this->compactor->tokens($context, $system, $definitions), $cancellation);
+                $entry = $this->compactEntries($sessionId, $context, $this->compactor->tokens($context, $system, $definitions), $cancellation, invested: $continued || $turn > 0);
                 if ($entry === null) {
                     throw $error;
                 }
@@ -226,6 +227,7 @@ final readonly class Agent
                 $turn--;
                 continue;
             }
+            $retried = false;
             $entries[] = $this->sessions->append($sessionId, new Message(
                 'assistant',
                 $result->text,
@@ -310,28 +312,45 @@ final readonly class Agent
 
     private function attempts(ModelRequest $request, ?Cancellation $cancellation, bool $invested): ModelResult
     {
+        $shown = false;
+        return $this->persist(function () use ($request, $cancellation, &$shown): ModelResult {
+            $started = false;
+            $shown = false;
+            return $this->model->stream(
+                $request,
+                function ($event) use (&$started, &$shown): void {
+                    if (!$started) {
+                        $this->inspection?->firstToken();
+                    }
+                    $started = true;
+                    if ($event->type === 'text_delta' && $event->text !== '') {
+                        $shown = true;
+                    }
+                    $this->renderer->event($event);
+                },
+                $cancellation,
+            );
+        }, $cancellation, $invested, static function () use (&$shown): bool {
+            return $shown;
+        });
+    }
+
+    /**
+     * Sends a request until it is answered, or its failure is one that will
+     * not pass, or has been waited out.
+     *
+     * @param \Closure(): ModelResult $send
+     * @param (\Closure(): bool)|null $shown Whether some of the answer that failed was shown, to say it starts over.
+     */
+    private function persist(\Closure $send, ?Cancellation $cancellation, bool $invested, ?\Closure $shown = null): ModelResult
+    {
         $delays = $this->delays($invested);
         $spent = 0.0;
         $timeouts = 0;
         for ($attempt = 0; ; $attempt++) {
-            $started = false;
-            $shown = false;
             $attemptStart = hrtime(true);
             try {
-                return $this->model->stream(
-                    $request,
-                    function ($event) use (&$started, &$shown): void {
-                        if (!$started) {
-                            $this->inspection?->firstToken();
-                        }
-                        $started = true;
-                        if ($event->type === 'text_delta' && $event->text !== '') {
-                            $shown = true;
-                        }
-                        $this->renderer->event($event);
-                    },
-                    $cancellation,
-                );
+                return $send();
             } catch (ModelException | NetworkException $error) {
                 $transient = $error instanceof NetworkException || $error->transient();
                 if (!$transient || $attempt >= count($delays)) {
@@ -354,7 +373,7 @@ final readonly class Agent
                 $cap = $timedOut ? min(count($delays), $attempt + (self::TIMEOUT_RETRIES - $timeouts + 1)) : count($delays);
                 $why = self::failureReason($error);
                 $notice = "{$why} · retry " . ($attempt + 1) . "/{$cap} in " . self::seconds($wait)
-                    . ($shown ? ' · the answer starts over' : '');
+                    . ($shown !== null && $shown() ? ' · the answer starts over' : '');
                 $this->inspection?->event($notice);
                 $this->renderer->notice($notice);
                 self::wait($wait, $cancellation);
@@ -501,10 +520,16 @@ final readonly class Agent
         return $this->sessions->append($sessionId, new Pruning($saved, $tokens, $after));
     }
 
-    private function compactEntries(string $sessionId, Context $context, int $tokens, ?Cancellation $cancellation): ?Entry
+    private function compactEntries(string $sessionId, Context $context, int $tokens, ?Cancellation $cancellation, bool $invested = false): ?Entry
     {
         $this->renderer->notice('Compacting the conversation (about ' . self::thousands($tokens) . ' tokens)…');
-        $compaction = $this->compactor?->compact($context, $tokens, $cancellation);
+        $compaction = $this->compactor?->compact(
+            $context,
+            $tokens,
+            $cancellation,
+            // Tried again as any request is: a summary lost to a passing failure would end the turn it makes room for.
+            fn (\Closure $send): ModelResult => $this->persist($send, $cancellation, $invested),
+        );
         if ($compaction === null) {
             $this->renderer->notice('Nothing old enough to compact.');
             return null;
@@ -555,7 +580,8 @@ final readonly class Agent
             $result = $this->call($call, $context, $cancellation);
             // Save the bounded form so a crash after the tool returns can be
             // healed without retaining an unbounded duplicate in the journal.
-            $result = new ToolResult($this->bound($result->text, $context->sessionId, $call), $result->ok, $result->data);
+            // Its data too is made storable: a diff holds the file's own bytes, whatever their encoding.
+            $result = new ToolResult($this->bound($result->text, $context->sessionId, $call), $result->ok, self::cleanAll($result->data));
             $this->executions?->finish($id, $result);
             $this->renderer->tool($call, $result);
             return ['result' => $result, 'id' => $id];
@@ -756,6 +782,22 @@ final readonly class Agent
     private static function clean(string $text): string
     {
         return mb_check_encoding($text, 'UTF-8') ? $text : mb_scrub($text, 'UTF-8');
+    }
+
+    /**
+     * The same data with every string in it valid UTF-8.
+     *
+     * @param array<mixed> $data
+     * @return array<mixed>
+     */
+    private static function cleanAll(array $data): array
+    {
+        array_walk_recursive($data, static function (mixed &$value): void {
+            if (is_string($value)) {
+                $value = self::clean($value);
+            }
+        });
+        return $data;
     }
 
     private static function thousands(int $tokens): string

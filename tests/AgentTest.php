@@ -596,6 +596,83 @@ final class AgentTest extends TestCase
         self::assertStringContainsString('lines cut later', $model->requests[0]->messages[2]->text, 'The pruning is kept with the session, so the same prefix is sent again.');
     }
 
+    public function testARequestStillTooLongAfterCompactingEndsTheTurn(): void
+    {
+        [$store, $session] = $this->longSession();
+        $model = new OverflowingModel(static fn (): bool => true);
+        $summarizer = new SummarizingModel();
+        $agent = new Agent($model, 'fake', new Registry(), $store, new FakeRenderer(), '/workspace', new Compactor($summarizer, 'fake'));
+
+        try {
+            $agent->run($session, 'final question');
+            self::fail('A request refused every time was answered.');
+        } catch (ModelException $error) {
+            self::assertTrue($error->contextOverflow);
+        }
+
+        self::assertSame(1, $summarizer->calls, 'Compacted once, not again and again.');
+        self::assertSame(2, $model->calls, 'Tried once more after it, then given up on.');
+    }
+
+    public function testEachStepOfATurnMayCompactOnceForARequestTooLong(): void
+    {
+        [$store, $session] = $this->longSession();
+        // The first request and the one after the tool call are each refused once.
+        $model = new OverflowingModel(static fn (int $call): bool => $call === 1 || $call === 3);
+        $summarizer = new SummarizingModel();
+        $agent = new Agent($model, 'fake', (new Registry())->add(new EchoTool()), $store, new FakeRenderer(), '/workspace', new Compactor($summarizer, 'fake'));
+
+        self::assertSame('done', $agent->run($session, 'final question')->text);
+        self::assertSame(2, $summarizer->calls);
+        self::assertSame(4, $model->calls);
+    }
+
+    public function testASummaryIsTriedAgainAfterAPassingFailure(): void
+    {
+        [$store, $session] = $this->longSession();
+        $summarizer = new FlakyModel([[new ModelException('bad gateway', 502), ''], [new NetworkException('gone', new Request('POST', '/')), '']]);
+        $renderer = new FakeRenderer();
+        $agent = new Agent(new ScriptedModel([]), 'fake', new Registry(), $store, $renderer, '/workspace', new Compactor($summarizer, 'fake', 4096, 1024, 1200), retryDelays: [0.001, 0.001]);
+
+        self::assertSame('done', $agent->run($session, 'final question')->text, 'A summary that failed once did not end the turn.');
+        self::assertSame(3, $summarizer->calls);
+        self::assertCount(2, array_filter($renderer->notices, static fn (string $notice): bool => str_contains($notice, 'retry')), 'Each new try is said.');
+        self::assertStringNotContainsString('starts over', implode("\n", $renderer->notices), 'Nothing of a summary is shown.');
+    }
+
+    public function testASummaryRefusedForGoodIsNotTriedAgain(): void
+    {
+        [$store, $session] = $this->longSession();
+        $summarizer = new FlakyModel([[new ModelException('bad key', 401), '']]);
+        $agent = new Agent(new ScriptedModel([]), 'fake', new Registry(), $store, new FakeRenderer(), '/workspace', new Compactor($summarizer, 'fake', 4096, 1024, 1200), retryDelays: [0.001]);
+
+        try {
+            $agent->run($session, 'final question');
+            self::fail('A summary with a bad key was written.');
+        } catch (ModelException $error) {
+            self::assertSame(401, $error->status);
+        }
+        self::assertSame(1, $summarizer->calls);
+    }
+
+    public function testAToolsDataThatIsNotUtf8DoesNotEndTheTurn(): void
+    {
+        $root = sys_get_temp_dir() . '/bia-latin1-' . bin2hex(random_bytes(4));
+        mkdir($root);
+        file_put_contents($root . '/latin1.txt', "caf\xe9\nbar\nend\n");
+        [$store, $session] = $this->session();
+        $model = new ScriptedModel([[self::call('call-1', 'edit', ['path' => 'latin1.txt', 'edits' => [['old_text' => 'bar', 'new_text' => 'baz']]])]]);
+        $agent = new Agent($model, 'fake', (new Registry())->add(new \Bia\Tool\EditTool(new \Bia\Tool\Workspace($root))), $store, new FakeRenderer(), $root, executions: $store);
+
+        self::assertSame('done', $agent->run($session, 'edit it')->text);
+        self::assertSame("caf\xe9\nbaz\nend\n", file_get_contents($root . '/latin1.txt'), 'The file keeps its own bytes.');
+        $result = self::messages($store, $session)[2];
+        self::assertTrue($result->ok);
+        self::assertContains('+baz', $result->meta['data']['diff']);
+        self::assertContains(' caf?', $result->meta['data']['diff'], 'What is not UTF-8 is marked, in what is kept alone.');
+        self::assertSame([], $store->recover($session), 'Nothing is left to recover.');
+    }
+
     public function testCompactionComesAtTheSetTokensAndAfterTheCacheIsGone(): void
     {
         $compactor = new Compactor(new SummarizingModel(), 'fake', 1_000_000, 16_384, 20_000, atTokens: 400_000, idleSeconds: 3600, idleTokens: 64_000);
@@ -663,6 +740,21 @@ final class AgentTest extends TestCase
     {
         $store = new SqliteStore(sys_get_temp_dir() . '/bia-agent-' . bin2hex(random_bytes(4)) . '.sqlite');
         return [$store, $store->create('/workspace', 'fake')];
+    }
+
+    /**
+     * A session of about 5k tokens: enough for a small window to compact.
+     *
+     * @return array{SqliteStore, string}
+     */
+    private function longSession(): array
+    {
+        [$store, $session] = $this->session();
+        for ($i = 1; $i <= 6; $i++) {
+            $store->append($session, Message::user("question {$i} " . str_repeat('word ', 400)));
+            $store->append($session, new Message('assistant', "answer {$i} " . str_repeat('word ', 400)));
+        }
+        return [$store, $session];
     }
 
     /**
@@ -816,6 +908,34 @@ final class FlakyModel implements Model
         }
         $emit(ModelEvent::text('done'));
         return new ModelResult('done');
+    }
+}
+
+/**
+ * Refuses as too long the requests it is told to, by their number; the first
+ * it takes calls a tool, the next answers.
+ */
+final class OverflowingModel implements Model
+{
+    public int $calls = 0;
+    private int $taken = 0;
+
+    /**
+     * @param \Closure(int): bool $refuses
+     */
+    public function __construct(private readonly \Closure $refuses) {}
+
+    public function stream(ModelRequest $request, callable $emit, ?Cancellation $cancellation = null): ModelResult
+    {
+        if (++$this->calls > 20) {
+            throw new \LogicException('The turn goes on forever.');
+        }
+        if (($this->refuses)($this->calls)) {
+            throw new ModelException('maximum context length exceeded', 400, true);
+        }
+        return ++$this->taken === 1
+            ? new ModelResult('', 'tool_calls', toolCalls: [new ToolCall('call-1', 'echo', ['value' => 'hello'])])
+            : new ModelResult('done');
     }
 }
 

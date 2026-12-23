@@ -36,6 +36,28 @@ final class ConfigTest extends TestCase
         self::assertContains($root . '/.agents/bia.json', $config->sources());
     }
 
+    public function testAProjectMayOnlyMakePermissionsStricter(): void
+    {
+        $this->global("<?php return ['permissions' => ['read' => 'ask', 'write' => 'deny', 'shell' => 'ask']];");
+        try {
+            $root = $this->project(['permissions' => ['read' => 'deny', 'write' => 'auto', 'shell' => 'auto', 'mcp' => 'ask']]);
+
+            self::assertSame(
+                ['read' => 'deny', 'write' => 'deny', 'shell' => 'ask', 'mcp' => 'ask'],
+                Config::load($root)->get('permissions'),
+                'What the user asks to be asked about, a repository cannot turn off.',
+            );
+            self::assertSame('auto', Config::load($root, ['permissions' => ['shell' => 'auto']])->get('permissions.shell'), "The user's own override still decides.");
+            self::assertSame('ask', Config::load($root)->withModel('other')->get('permissions.shell'), 'Nor does switching models.');
+
+            $this->expectException(\InvalidArgumentException::class);
+            $this->expectExceptionMessage('permissions.shell');
+            Config::load($this->project(['permissions' => ['shell' => 'maybe']]));
+        } finally {
+            putenv('BIA_HOME');
+        }
+    }
+
     public function testSharingNicknameIsSavedPersonallyAndCannotBeSetByAProject(): void
     {
         $root = $this->directory();

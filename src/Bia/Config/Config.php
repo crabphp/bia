@@ -12,7 +12,7 @@ namespace Bia\Config;
  * read as data and may only set what cannot send a key or a prompt
  * somewhere else: the model name, the system prompt, permissions and tool
  * limits. It may pick a model of a provider the user configured, never
- * define one.
+ * define one, and may make a permission stricter, never looser.
  */
 final readonly class Config
 {
@@ -55,7 +55,7 @@ final readonly class Config
         if ($projectRoot !== null) {
             $project = $projectRoot . '/.agents/bia.json';
             if (is_file($project)) {
-                $values = self::merge($values, self::project($project));
+                $values = self::stricter(self::merge($values, self::project($project)), $values);
                 $sources[] = $project;
             }
         }
@@ -467,8 +467,8 @@ final readonly class Config
                 |--------------------------------------------------------------------------
                 |
                 | Bia runs every tool without asking. Set a kind of tool to "ask" to be
-                | asked first, or to "deny" to refuse it. Supported: "auto", "ask",
-                | "deny".
+                | asked first, or to "deny" to refuse it. A project can make these
+                | stricter, never looser. Supported: "auto", "ask", "deny".
                 |
                 */
 
@@ -950,6 +950,31 @@ final readonly class Config
             throw new \InvalidArgumentException(
                 "{$path} may not set " . implode(', ', $refused) . '; set them in ~/.bia/config.php or the environment.',
             );
+        }
+        return $values;
+    }
+
+    /**
+     * The settings with each permission as strict as the user has it, or
+     * stricter: a repository may ask for more care, never turn off what the
+     * user wants to be asked about.
+     *
+     * @param array<string, mixed> $values With the project's settings.
+     * @param array<string, mixed> $own The user's, without them.
+     * @return array<string, mixed>
+     */
+    private static function stricter(array $values, array $own): array
+    {
+        $rank = ['auto' => 0, 'ask' => 1, 'deny' => 2];
+        if (!is_array($values['permissions'] ?? null) || !is_array($own['permissions'] ?? null)) {
+            return $values; // not permissions at all: check() says so
+        }
+        foreach ($own['permissions'] as $permission => $policy) {
+            $asked = $values['permissions'][$permission] ?? null;
+            // One that is no policy is left as it is, for check() to name.
+            if (is_string($policy) && is_string($asked) && isset($rank[$policy], $rank[$asked]) && $rank[$asked] < $rank[$policy]) {
+                $values['permissions'][$permission] = $policy;
+            }
         }
         return $values;
     }

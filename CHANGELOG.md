@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.16 (2026-12-24)
+
+- A request the provider refuses as too long, again after the conversation
+  was compacted for it, ends the turn: since 0.1.15 Bia compacted and tried
+  again without end, each round a paid request.
+- Tools called at once that each need a permission are asked about one after
+  another. Their questions took each other's place, and the turn waited
+  forever on the ones lost; in `bia --stdio`, until they timed out.
+- A project's `.agents/bia.json` can make a permission stricter than yours,
+  never looser: a repository could set back to `auto` what you had on `ask`
+  or `deny`.
+- Editing a file that is not UTF-8 no longer ends the turn after the file
+  was changed.
+- A summary is tried again after a failure that may pass, a 502 or a lost
+  connection, as every other request is, instead of ending the turn.
+
 ## 0.1.15 (2026-12-09)
 
 - Diary notes are kept to one short line, under 150 characters, with

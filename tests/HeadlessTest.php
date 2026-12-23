@@ -86,6 +86,29 @@ final class HeadlessTest extends TestCase
         self::assertStringContainsString('Coffee', $result['text']);
     }
 
+    public function testQuestionsAskedAtOnceAreAskedInTurn(): void
+    {
+        $model = new HeadlessModel(static function (ModelRequest $request): ModelResult {
+            if (!self::answered($request)) {
+                return new ModelResult('', 'tool_calls', toolCalls: [new ToolCall('call-1', 'wait', ['n' => 1]), new ToolCall('call-2', 'wait', ['n' => 2])]);
+            }
+            return new ModelResult(implode(' + ', array_map(static fn (Message $message): string => $message->text, array_slice($request->messages, -2))));
+        });
+        $headless = null;
+        $tools = (new Registry(static function ($definition, array $arguments) use (&$headless): bool {
+            return $headless->confirm("Allow {$arguments['n']}?");
+        }))->add(new WaitTool(0.01));
+        [$events] = $this->converse($model, [
+            [0.0, ['type' => 'message', 'text' => 'go']],
+            [0.1, ['type' => 'answer', 'text' => 'Yes']],
+            [0.1, ['type' => 'answer', 'text' => 'No']],
+        ], $tools, $headless);
+
+        self::assertSame(['ready', 'session', 'turn', 'question', 'answered', 'question', 'answered', 'result', 'idle'], array_column($events, 'type'));
+        self::assertSame(['Allow 1?', 'Allow 2?'], [$events[3]['text'], $events[5]['text']]);
+        self::assertSame('waited + The user declined this tool call.', $events[7]['text'], 'Each answer goes to its own question.');
+    }
+
     public function testCancelStopsTheTurnAndWhatComesAfterRunsNext(): void
     {
         $model = new HeadlessModel(static function (ModelRequest $request, ?Cancellation $cancellation): ModelResult {
