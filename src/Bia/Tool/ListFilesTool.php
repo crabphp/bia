@@ -45,7 +45,8 @@ final readonly class ListFilesTool implements Tool
         } catch (\RuntimeException) {
             $rg = null;
         }
-        if ($rg !== null && ($rg->truncated || $rg->exitCode === 0 || ($rg->exitCode === 1 && $rg->stdout === ''))) {
+        $unread = $rg === null ? null : ($rg->truncated ? [] : Ripgrep::unread($rg->exitCode, $rg->stderr));
+        if ($rg !== null && $unread !== null) {
             $found = array_values(array_filter(explode("\n", $rg->stdout), static fn (string $line): bool => $line !== ''));
             if ($rg->truncated) {
                 array_pop($found); // stopped partway through it
@@ -56,18 +57,23 @@ final readonly class ListFilesTool implements Tool
             }
             $cut = $rg->truncated || count($found) > $limit;
             return new ToolResult(
-                implode("\n", $lines) . ($cut ? "\n[the first {$limit} files; there are more: list a directory inside]" : ''),
+                implode("\n", $lines) . ($cut ? "\n[the first {$limit} files; there are more: list a directory inside]" : '') . Ripgrep::note($unread),
                 true,
                 ['count' => count($lines)],
             );
         }
         $lines = [];
+        if (!is_readable($directory)) {
+            return new ToolResult("Directory {$relative} could not be read.", false);
+        }
         $iterator = new \RecursiveIteratorIterator(
             new \RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::LEAVES_ONLY,
+            \RecursiveIteratorIterator::CATCH_GET_CHILD, // a folder that cannot be read is passed, not the end of the list
         );
         foreach ($iterator as $file) {
             $path = str_replace('\\', '/', $iterator->getSubPathname());
-            if (str_starts_with($path, '.git/') || str_starts_with($path, 'vendor/')) {
+            if (str_starts_with($path, '.git/') || str_starts_with($path, 'vendor/') || $file->isDir()) {
                 continue;
             }
             if ($relative !== '.') {

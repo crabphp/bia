@@ -5,14 +5,18 @@ declare(strict_types=1);
 namespace Bia\Tests;
 
 use Bia\Contracts\ToolContext;
+use Bia\Terminal\Files;
+use Bia\Terminal\Loop;
 use Bia\Tool\ApplyPatchTool;
 use Bia\Tool\ListFilesTool;
 use Bia\Tool\ProcessRunner;
 use Bia\Tool\ReadFileTool;
+use Bia\Tool\Ripgrep;
 use Bia\Tool\SearchTool;
 use Bia\Tool\ShellTool;
 use Bia\Tool\Workspace;
 use Bia\Tool\WriteFileTool;
+use Crab\Engine\Async\Async;
 use Crab\Engine\Async\Cancellation;
 use Crab\Engine\Async\CancelledException;
 use Crab\Engine\EventLoop;
@@ -149,6 +153,81 @@ final class ToolTest extends TestCase
         self::assertSame(['.env.example', 'sub/.hidden'], $all);
         self::assertSame('sub/.hidden', $list->execute(['path' => 'sub'], $context)->text);
         self::assertTrue($list->execute(['path' => ''], $context)->ok, 'An empty path is the workspace.');
+    }
+
+    public function testAFolderThatCannotBeReadIsLeftOutAndSaid(): void
+    {
+        $root = $this->withAnUnreadableFolder();
+        $workspace = new Workspace($root);
+        $context = new ToolContext($root, 'test');
+        $search = new SearchTool($workspace, new ProcessRunner());
+        $list = new ListFilesTool($workspace, new ProcessRunner());
+
+        $found = $search->execute(['pattern' => 'needle'], $context);
+        self::assertTrue($found->ok, 'What was found counts.');
+        self::assertSame("./open/a.txt:1:needle\n[left out, as it could not be read: ./closed]", $found->text);
+        $none = $search->execute(['pattern' => 'nowhere'], $context);
+        self::assertTrue($none->ok);
+        self::assertSame("No matches.\n[left out, as it could not be read: ./closed]", $none->text, 'Not a plain no: a folder was not looked in.');
+
+        $listed = $list->execute([], $context);
+        self::assertTrue($listed->ok, $listed->text);
+        self::assertSame("open/a.txt\n[left out, as it could not be read: ./closed]", $listed->text);
+        self::assertSame(1, $listed->data['count']);
+
+        $files = Loop::run(static function () use ($root): ?array {
+            $files = new Files(new ProcessRunner(), $root);
+            Async::await(EventLoop::current(), static function (\Closure $resume) use ($files): void {
+                $files->get(static fn () => $resume());
+            });
+            return $files->get(static fn () => null);
+        });
+        self::assertSame(['open/a.txt'], $files, 'Files to complete after @ are still offered.');
+        chmod($root . '/closed', 0700);
+    }
+
+    public function testManyFoldersThatCannotBeReadAreCounted(): void
+    {
+        self::assertSame(
+            "\n[left out, as they could not be read: ./a, ./b, ./c and 2 more]",
+            Ripgrep::note(['./a', './b', './c', './d', './e']),
+        );
+        self::assertSame('', Ripgrep::note([]));
+    }
+
+    public function testAPatternThatIsNoneStillFails(): void
+    {
+        $root = $this->withAnUnreadableFolder();
+        $result = (new SearchTool(new Workspace($root), new ProcessRunner()))->execute(['pattern' => '(needle'], new ToolContext($root, 'test'));
+
+        self::assertFalse($result->ok);
+        self::assertStringContainsString('unclosed group', $result->text);
+        chmod($root . '/closed', 0700);
+    }
+
+    public function testListingWithoutRipgrepPassesAFolderThatCannotBeRead(): void
+    {
+        $root = $this->withAnUnreadableFolder();
+        $bare = new ProcessRunner(environment: ['PATH' => $root]);
+        $result = (new ListFilesTool(new Workspace($root), $bare))->execute([], new ToolContext($root, 'test'));
+
+        self::assertTrue($result->ok, $result->text);
+        self::assertSame('open/a.txt', $result->text);
+        chmod($root . '/closed', 0700);
+    }
+
+    private function withAnUnreadableFolder(): string
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            self::markTestSkipped('Root can read every folder.');
+        }
+        $root = $this->directory();
+        mkdir($root . '/open');
+        file_put_contents($root . '/open/a.txt', "needle\n");
+        mkdir($root . '/closed');
+        file_put_contents($root . '/closed/b.txt', "needle\n");
+        chmod($root . '/closed', 0);
+        return $root;
     }
 
     public function testShellCommandsDoNotSeeTheModelKey(): void

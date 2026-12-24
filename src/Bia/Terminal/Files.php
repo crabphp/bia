@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bia\Terminal;
 
 use Bia\Tool\ProcessRunner;
+use Bia\Tool\Ripgrep;
 use Crab\Engine\Async\Task;
 use Crab\Engine\EventLoop;
 
@@ -75,7 +76,8 @@ final class Files
             } catch (\Throwable) {
                 continue;
             }
-            if ($result->exitCode === 0 || $result->truncated) {
+            // One folder ripgrep may not read is no reason to offer none of the others' files.
+            if ($result->exitCode === 0 || $result->truncated || ($command[0] === 'rg' && $result->stdout !== '' && Ripgrep::unread($result->exitCode, $result->stderr) !== null)) {
                 $files = array_values(array_filter(explode("\n", $result->stdout), static fn (string $file): bool => $file !== ''));
                 sort($files);
                 return array_slice($files, 0, $this->limit);

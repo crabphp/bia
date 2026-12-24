@@ -55,7 +55,8 @@ final readonly class SearchTool implements Tool
         if ($result->timedOut) {
             return new ToolResult('Search timed out: narrow the pattern or the path.', false);
         }
-        if (!$result->truncated && $result->exitCode !== 0 && $result->exitCode !== 1) {
+        $unread = $result->truncated ? [] : Ripgrep::unread($result->exitCode, $result->stderr);
+        if ($unread === null) {
             return new ToolResult(trim($result->output) ?: 'Search failed.', false);
         }
         $found = array_values(array_filter(explode("\n", $result->stdout), static fn (string $line): bool => $line !== ''));
@@ -65,10 +66,10 @@ final readonly class SearchTool implements Tool
         $lines = array_slice($found, 0, $limit);
         $cut = $result->truncated || count($found) > $limit;
         if ($lines === []) {
-            return new ToolResult('No matches.', true, ['count' => 0]);
+            return new ToolResult('No matches.' . Ripgrep::note($unread), true, ['count' => 0]);
         }
         return new ToolResult(
-            implode("\n", $lines) . ($cut ? "\n[the first {$limit} matches; there are more: narrow the pattern or the path]" : ''),
+            implode("\n", $lines) . ($cut ? "\n[the first {$limit} matches; there are more: narrow the pattern or the path]" : '') . Ripgrep::note($unread),
             true,
             ['count' => count($lines)],
         );

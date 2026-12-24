@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.18 (2026-12-24)
+
+- An MCP tool's text limits count characters, as JSON Schema has them, not
+  bytes: Vietnamese, Chinese or emoji well inside a limit was refused as
+  too long.
+- An MCP tool's pattern with a `~` in it, or a `\u` escape, is read right:
+  every value was refused. One PHP cannot read is left to the server.
+- An empty object given to an MCP tool inside its arguments is sent as `{}`,
+  not `[]`, which servers refuse.
+- A folder that cannot be read no longer fails `search`, `list_files` and
+  the files offered after `@`: the rest is given, with what was left out.
+
 ## 0.1.17 (2026-12-24)
 
 - A message in a long session starts sooner: Bia reads the conversation

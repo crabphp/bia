@@ -99,7 +99,90 @@ final readonly class McpTool implements Tool
         if (($error = self::schemaError($arguments, $schema, 'arguments')) !== null) {
             throw new \InvalidArgumentException($error);
         }
-        return $arguments;
+        $shaped = self::shaped($arguments, $schema, $schema);
+        return is_array($shaped) ? $shaped : [];
+    }
+
+    /**
+     * The arguments with each empty object the model wrote one again: read
+     * from JSON into PHP, `{}` and `[]` are the same empty array, which goes
+     * back as `[]`, and a server that wants an object refuses a list. So an
+     * empty one is an object where the schema takes an object and no list.
+     *
+     * @param array<string, mixed> $schema
+     * @param array<string, mixed> $root The whole schema, where `$ref` points.
+     */
+    private static function shaped(mixed $value, array $schema, array $root): mixed
+    {
+        if (!is_array($value)) {
+            return $value;
+        }
+        $schemas = self::alternatives($schema, $root);
+        if ($value === []) {
+            $takes = static fn (string $type, string $key): bool => array_filter($schemas, static fn (array $one): bool => in_array($type, (array) ($one['type'] ?? []), true) || (!isset($one['type']) && isset($one[$key]))) !== [];
+            return $takes('object', 'properties') && !$takes('array', 'items') ? new \stdClass() : $value;
+        }
+        $list = array_is_list($value);
+        foreach ($value as $name => $item) {
+            foreach ($schemas as $one) {
+                $child = $list ? ($one['items'] ?? null) : ($one['properties'][$name] ?? $one['additionalProperties'] ?? null);
+                if (is_array($child)) {
+                    $value[$name] = self::shaped($item, $child, $root);
+                    break;
+                }
+            }
+        }
+        return $value;
+    }
+
+    /**
+     * A schema and those it stands for: what its `$ref` points at, and each
+     * of its `anyOf`, `oneOf` and `allOf`.
+     *
+     * @param array<string, mixed> $schema
+     * @param array<string, mixed> $root
+     * @return list<array<string, mixed>>
+     */
+    private static function alternatives(array $schema, array $root, int $depth = 0): array
+    {
+        $schemas = [$schema];
+        if ($depth >= 8) {
+            return $schemas; // one that only ever points at itself
+        }
+        $others = [];
+        if (is_string($schema['$ref'] ?? null) && str_starts_with($schema['$ref'], '#/')) {
+            $target = $root;
+            foreach (explode('/', substr($schema['$ref'], 2)) as $part) {
+                $target = is_array($target) ? ($target[str_replace(['~1', '~0'], ['/', '~'], rawurldecode($part))] ?? null) : null;
+            }
+            $others[] = $target;
+        }
+        foreach (['anyOf', 'oneOf', 'allOf'] as $key) {
+            array_push($others, ...array_values(is_array($schema[$key] ?? null) ? $schema[$key] : []));
+        }
+        foreach ($others as $other) {
+            if (is_array($other)) {
+                array_push($schemas, ...self::alternatives($other, $root, $depth + 1));
+            }
+        }
+        return $schemas;
+    }
+
+    /**
+     * Whether a text matches a JSON Schema pattern: a JavaScript regular
+     * expression, found anywhere in it. One PHP cannot read is left for the
+     * server to check.
+     */
+    private static function matches(string $pattern, string $value): bool
+    {
+        // JavaScript's \uXXXX and \u{X} are PHP's \x{X}; any other escape is passed over whole, so \\u stays.
+        $pattern = (string) preg_replace_callback(
+            '/\\\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|.)/s',
+            static fn (array $m): string => ($code = ($m[1] ?? '') . ($m[2] ?? '')) !== '' ? "\\x{{$code}}" : $m[0],
+            $pattern,
+        );
+        // Set apart by a character no pattern has; D, as JavaScript's $ is only the very end.
+        return @preg_match("\x01{$pattern}\x01uD", $value) !== 0;
     }
 
     /**
@@ -195,13 +278,15 @@ final readonly class McpTool implements Tool
             }
         }
         if (is_string($value)) {
-            if (isset($schema['minLength']) && strlen($value) < (int) $schema['minLength']) {
+            // JSON Schema counts characters: in Vietnamese or Chinese, two or three times fewer than bytes.
+            $length = mb_strlen($value, 'UTF-8');
+            if (isset($schema['minLength']) && $length < (int) $schema['minLength']) {
                 return "{$path} is too short.";
             }
-            if (isset($schema['maxLength']) && strlen($value) > (int) $schema['maxLength']) {
+            if (isset($schema['maxLength']) && $length > (int) $schema['maxLength']) {
                 return "{$path} is too long.";
             }
-            if (isset($schema['pattern']) && is_string($schema['pattern']) && @preg_match('~' . $schema['pattern'] . '~', $value) !== 1) {
+            if (isset($schema['pattern']) && is_string($schema['pattern']) && !self::matches($schema['pattern'], $value)) {
                 return "{$path} has an invalid format.";
             }
         }

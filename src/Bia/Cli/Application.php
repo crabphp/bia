@@ -81,7 +81,7 @@ use Crab\HttpClient\Client;
  */
 final class Application
 {
-    public const VERSION = '0.1.17';
+    public const VERSION = '0.1.18';
 
     /**
      * @param list<string> $arguments
