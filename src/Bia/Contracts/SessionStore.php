@@ -29,6 +29,18 @@ interface SessionStore
      */
     public function path(string $sessionId): array;
 
+    /**
+     * The part of path() a turn needs, so a long session costs no more to go
+     * on with than what is still sent of it: from the entry the latest
+     * compaction kept first to the head, and before those, when images
+     * attached earlier still apply, the user's message that carries them.
+     * All of path() when nothing was compacted. Context::build() makes the
+     * same of either.
+     *
+     * @return list<Entry>
+     */
+    public function recent(string $sessionId): array;
+
     public function exists(string $sessionId): bool;
 
     /**

@@ -22,6 +22,9 @@ use Bia\Contracts\ToolResult;
  */
 final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
 {
+    /** Executions an earlier Bia kept after recording them, removed with each one recorded now. */
+    private const RECORDED_AT_ONCE = 50;
+
     private ?\PDO $pdo = null;
     private ?\PDOStatement $recordStatement = null;
     private bool $prunedRequests = false;
@@ -99,6 +102,87 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
             SELECT id, parent_id, type, data, created_at FROM path ORDER BY depth DESC
             SQL);
         $statement->execute([$sessionId]);
+        return self::entries($statement, $sessionId);
+    }
+
+    public function recent(string $sessionId): array
+    {
+        $pdo = $this->open();
+        // Back from the head to the latest compaction, its entries' ids alone read.
+        $statement = $pdo->prepare(<<<'SQL'
+            WITH RECURSIVE path(id, parent_id, type) AS (
+                SELECT e.id, e.parent_id, e.type
+                FROM entries e JOIN sessions s ON e.id = s.head WHERE s.id = ?
+                UNION ALL
+                SELECT e.id, e.parent_id, e.type
+                FROM entries e JOIN path ON e.id = path.parent_id WHERE path.type <> 'compaction'
+            )
+            SELECT id FROM path WHERE type = 'compaction'
+            SQL);
+        $statement->execute([$sessionId]);
+        $compaction = $statement->fetchColumn();
+        $statement->closeCursor();
+        if ($compaction === false) {
+            return $this->path($sessionId);
+        }
+        $statement = $pdo->prepare('SELECT data FROM entries WHERE id = ?');
+        $statement->execute([$compaction]);
+        $kept = Compaction::fromArray((array) json_decode((string) $statement->fetchColumn(), true))->firstKeptId;
+        $statement->closeCursor();
+        if ($kept === null) {
+            return $this->path($sessionId);
+        }
+        // An entry's id is always higher than its parent's: past the one kept first, all are older.
+        $statement = $pdo->prepare(<<<SQL
+            WITH RECURSIVE path(id, parent_id, type, data, created_at, depth) AS (
+                SELECT e.id, e.parent_id, e.type, e.data, e.created_at, 0
+                FROM entries e JOIN sessions s ON e.id = s.head WHERE s.id = ?
+                UNION ALL
+                SELECT e.id, e.parent_id, e.type, e.data, e.created_at, path.depth + 1
+                FROM entries e JOIN path ON e.id = path.parent_id WHERE path.id > {$kept}
+            )
+            SELECT id, parent_id, type, data, created_at FROM path ORDER BY depth DESC
+            SQL);
+        $statement->execute([$sessionId]);
+        $entries = self::entries($statement, $sessionId);
+        foreach ($entries as $entry) {
+            $message = $entry->message();
+            if ($message !== null && $message->role === 'user' && ($message->images !== [] || ($message->meta['inherit_images'] ?? true) === false)) {
+                return $entries; // images attached before it no longer apply
+            }
+        }
+        $attached = $entries === [] || $entries[0]->parentId === null ? null : $this->attached($entries[0]->parentId, $sessionId);
+        return $attached === null ? $entries : [$attached, ...$entries];
+    }
+
+    /**
+     * The latest user message, from an entry back, that carries images or
+     * says earlier ones no longer apply; null when there is none.
+     */
+    private function attached(int $from, string $sessionId): ?Entry
+    {
+        // CROSS JOIN keeps SQLite to this order: from the newest back, stopping at the first found.
+        $statement = $this->open()->prepare(<<<'SQL'
+            WITH RECURSIVE path(id, parent_id) AS (
+                SELECT id, parent_id FROM entries WHERE id = ?
+                UNION ALL
+                SELECT e.id, e.parent_id FROM entries e JOIN path ON e.id = path.parent_id
+            )
+            SELECT e.id, e.parent_id, e.type, e.data, e.created_at
+            FROM path CROSS JOIN entries e ON e.id = path.id
+            WHERE e.type = 'message' AND e.data LIKE '{"role":"user"%'
+                AND (json_extract(e.data, '$.images') IS NOT NULL OR json_extract(e.data, '$.meta.inherit_images') = 0)
+            LIMIT 1
+            SQL);
+        $statement->execute([$from]);
+        return self::entries($statement, $sessionId)[0] ?? null;
+    }
+
+    /**
+     * @return list<Entry>
+     */
+    private static function entries(\PDOStatement $statement, string $sessionId): array
+    {
         $entries = [];
         while ($row = $statement->fetch()) {
             $data = json_decode((string) $row['data'], true, 512, JSON_THROW_ON_ERROR);
@@ -187,7 +271,8 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
     public function list(int $limit = 50, ?string $workspace = null): array
     {
         $limit = max(1, min(500, $limit));
-        // Walk from each session's head to the root, so a fork counts its shared history.
+        // Walk from each session's head to the root, so a fork counts its shared history; ids alone,
+        // as an entry's data carried along would be read for every entry of every session listed.
         $where = $workspace !== null ? ' WHERE s.workspace = ?' : '';
         $statement = $this->open()->prepare(<<<SQL
             WITH RECURSIVE
@@ -195,17 +280,16 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
                 SELECT id, workspace, model, head, title, created_at, updated_at
                 FROM sessions s{$where} ORDER BY updated_at DESC LIMIT {$limit}
             ),
-            path(session_id, id, parent_id, type, data, depth) AS (
-                SELECT l.id, e.id, e.parent_id, e.type, e.data, 0
-                FROM listed l JOIN entries e ON e.id = l.head
+            path(session_id, parent_id) AS (
+                SELECT l.id, e.parent_id FROM listed l JOIN entries e ON e.id = l.head
                 UNION ALL
-                SELECT path.session_id, e.id, e.parent_id, e.type, e.data, path.depth + 1
-                FROM entries e JOIN path ON e.id = path.parent_id
-            )
+                SELECT path.session_id, e.parent_id FROM entries e JOIN path ON e.id = path.parent_id
+            ),
+            counted AS (SELECT session_id, COUNT(*) AS entry_count FROM path GROUP BY session_id)
             SELECT l.id, l.workspace, l.model, l.created_at, l.updated_at,
-                (SELECT COUNT(*) FROM path p WHERE p.session_id = l.id) AS entry_count,
+                COALESCE(c.entry_count, 0) AS entry_count,
                 l.title
-            FROM listed l ORDER BY l.updated_at DESC
+            FROM listed l LEFT JOIN counted c ON c.session_id = l.id ORDER BY l.updated_at DESC
             SQL);
         $statement->execute($workspace !== null ? [$workspace] : []);
         return array_map(static function (array $row): array {
@@ -304,7 +388,12 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
 
     public function recordExecution(string $executionId): void
     {
-        $this->open()->prepare('UPDATE tool_executions SET recorded = 1 WHERE id = ?')->execute([$executionId]);
+        // Its result is in the conversation now, whole: a second copy here would only be kept, never read.
+        $pdo = $this->open();
+        $pdo->prepare('DELETE FROM tool_executions WHERE id = ?')->execute([$executionId]);
+        // Those a Bia before 0.1.17 kept go a few at a time: all at once, tens of thousands
+        // would hold the database for seconds, from this Bia's screen and from every other's turn.
+        $pdo->exec('DELETE FROM tool_executions WHERE rowid IN (SELECT rowid FROM tool_executions WHERE recorded = 1 LIMIT ' . self::RECORDED_AT_ONCE . ')');
     }
 
     public function lease(string $sessionId): void

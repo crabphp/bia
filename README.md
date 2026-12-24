@@ -846,7 +846,7 @@ Sessions live in `~/.bia/bia.sqlite` as an append-only log: each
 entry (a message, a tool result, a compaction) points at the one before it,
 and a session is the path from its newest entry back. Bia stores completed
 messages and tool results, not each streamed token. A separate execution
-journal writes a tool's start before it runs and marks it recorded only after
+journal writes a tool's start before it runs and keeps it only until
 the result joins the session; resuming repairs a saved result and marks an
 interrupted call uncertain. Messages are kept in no provider's format, so the
 same session works with any adapter.

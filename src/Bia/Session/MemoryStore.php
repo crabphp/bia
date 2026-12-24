@@ -44,6 +44,11 @@ final class MemoryStore implements SessionStore, ExecutionStore
         return $this->sessions[$sessionId] ?? [];
     }
 
+    public function recent(string $sessionId): array
+    {
+        return $this->path($sessionId); // in memory already: nothing to save by leaving some out
+    }
+
     public function exists(string $sessionId): bool
     {
         return isset($this->sessions[$sessionId]);

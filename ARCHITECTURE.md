@@ -29,8 +29,8 @@ when a session is used, and uses Crab's event loop only when a model call needs
 network I/O. Sessions are rows in SQLite; JSONL is an export format. A live
 conversation may use an actor for per-session ordering. Tool executions have
 their own durable journal: the start is recorded before a tool runs, its
-bounded result before the conversation moves on, and the journal is marked
-recorded after the session entry commits. A restart can therefore replay a
+bounded result before the conversation moves on, and the journal's entry goes
+once the session entry commits. A restart can therefore replay a
 completed result or tell the model that a running call has uncertain side
 effects. Durable multi-step work uses Crab Runs and Queue, with every model and
 tool boundary checkpointed.
@@ -209,7 +209,9 @@ ones; the second is refused with `Session\SessionBusy`. A lease left by a
 crash is taken over: on Linux when its process no longer names Bia.
 
 `Agent\Context` turns a path into what is sent: the latest compaction's
-summary, then the entries it kept, then everything after it. It gives every
+summary, then the entries it kept, then everything after it. A turn reads only
+that part of the path (`SessionStore::recent()`), so a session's length does
+not slow its next message. It gives every
 tool call a result, and the execution journal repairs a boundary left by a
 crash with either the saved result or an explicit uncertain-side-effects
 message.

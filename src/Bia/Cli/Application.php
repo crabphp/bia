@@ -81,7 +81,7 @@ use Crab\HttpClient\Client;
  */
 final class Application
 {
-    public const VERSION = '0.1.16';
+    public const VERSION = '0.1.17';
 
     /**
      * @param list<string> $arguments
@@ -878,7 +878,7 @@ final class Application
                 $status = 1;
             }
         } while ($repl);
-        if (!$json && $store->path($sessionId) !== []) {
+        if (!$json && $store->head($sessionId) !== null) {
             fwrite(STDERR, "Resume this session with: bia resume {$sessionId}" . PHP_EOL);
         }
         if ($manager !== null) {

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.17 (2026-12-24)
+
+- A message in a long session starts sooner: Bia reads the conversation
+  from its latest compaction on, not from its start. A session of 2,000
+  entries took 100 ms to read, and takes 13.
+- A tool's result is no longer kept twice: its journal entry goes once the
+  result is in the conversation. Those kept so far, a third of a large
+  `bia.sqlite`, go a few at a time as Bia works; the file keeps its size,
+  and the space is used for what comes next.
+- `/resume` and `bia sessions` list sessions about three times faster.
+
 ## 0.1.16 (2026-12-24)
 
 - A request the provider refuses as too long, again after the conversation

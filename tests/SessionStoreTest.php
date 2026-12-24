@@ -37,6 +37,42 @@ final class SessionStoreTest extends TestCase
         self::assertSame([], $reopened->recover($session));
     }
 
+    public function testAnExecutionGoesOnceItsResultIsInTheConversation(): void
+    {
+        $path = $this->path();
+        $store = new SqliteStore($path);
+        $session = $store->create('/workspace', 'test-model');
+        $kept = $store->start($session, new ToolCall('call-1', 'shell', ['command' => 'deploy']));
+        $done = $store->start($session, new ToolCall('call-2', 'read_file', ['path' => 'a.txt']));
+        $store->finish($done, new ToolResult(str_repeat('a line of it', 1000)));
+        $store->recordExecution($done);
+
+        $ids = (new \PDO('sqlite:' . $path))->query('SELECT id FROM tool_executions')->fetchAll(\PDO::FETCH_COLUMN);
+        self::assertSame([$kept], $ids, 'No second copy of a result is kept.');
+    }
+
+    public function testExecutionsRecordedByAnEarlierBiaGoAFewAtATime(): void
+    {
+        $path = $this->path();
+        $store = new SqliteStore($path);
+        $session = $store->create('/workspace', 'test-model');
+        $pdo = new \PDO('sqlite:' . $path);
+        foreach (range(1, 120) as $n) {
+            $store->finish($store->start($session, new ToolCall("old-{$n}", 'read_file', [])), new ToolResult('its text'));
+        }
+        $pdo->exec('UPDATE tool_executions SET recorded = 1');
+        $waiting = $store->start($session, new ToolCall('waiting', 'shell', ['command' => 'deploy']));
+
+        $left = [];
+        foreach (range(1, 4) as $n) {
+            $store->recordExecution($store->start($session, new ToolCall("new-{$n}", 'read_file', [])));
+            $left[] = (int) $pdo->query('SELECT COUNT(*) FROM tool_executions')->fetchColumn();
+        }
+
+        self::assertSame([71, 21, 1, 1], $left, 'None of it holds the database for long.');
+        self::assertSame([$waiting], array_column($store->recover($session), 'id'), 'One still to be recorded is kept.');
+    }
+
     public function testRunningToolIsMarkedUnknownOnRecovery(): void
     {
         $store = new SqliteStore($this->path());
@@ -70,6 +106,79 @@ final class SessionStoreTest extends TestCase
         self::assertSame(['finish_reason' => 'stop'], $path[1]->message()?->meta);
         self::assertInstanceOf(Compaction::class, $path[2]->payload);
         self::assertSame([null, $path[0]->id, $path[1]->id], array_map(static fn (Entry $e): ?int => $e->parentId, $path));
+    }
+
+    public function testRecentIsAllOfASessionNeverCompacted(): void
+    {
+        $store = new SqliteStore($this->path());
+        $id = $store->create('/workspace', 'm');
+        self::assertSame([], $store->recent($id));
+        $store->append($id, Message::user('one'));
+        $store->append($id, new Message('assistant', 'two'));
+
+        self::assertEquals($store->path($id), $store->recent($id));
+    }
+
+    public function testRecentLeavesOutWhatWasCompactedAwayAndTheModelIsSentTheSame(): void
+    {
+        $store = new SqliteStore($this->path());
+        $id = $store->create('/workspace', 'm');
+        $ids = [];
+        foreach (range(1, 10) as $n) {
+            $ids[$n] = $store->append($id, $n % 2 === 1 ? Message::user("question {$n}") : new Message('assistant', "answer {$n}"))->id;
+        }
+        $store->append($id, new Compaction('the first five', $ids[5], 100, 10));
+        $ids[11] = $store->append($id, Message::user('question 11'))->id;
+        $store->append($id, new \Bia\Contracts\Pruning([$ids[9] => null], 100, 50));
+        $this->assertSentTheSame($store, $id, $ids[5]);
+
+        $store->append($id, new Compaction('all but the last', $ids[9], 100, 10));
+        $store->append($id, new Message('assistant', 'answer 12'));
+        $this->assertSentTheSame($store, $id, $ids[9]);
+        self::assertCount(7, $store->recent($id), 'Two messages kept, and everything the log has after them.');
+
+        $fork = $store->create('/workspace', 'm', fromEntry: $store->head($id));
+        $store->append($fork, Message::user('the other way'));
+        $this->assertSentTheSame($store, $fork, $ids[9]);
+        self::assertSame('the other way', array_slice($store->recent($fork), -1)[0]->message()?->text);
+    }
+
+    public function testRecentBringsTheMessageWhoseImagesStillApply(): void
+    {
+        $image = new \Bia\Contracts\Image('/kept/photo.png', 'image/png');
+        $build = function (Message ...$older): array {
+            $store = new SqliteStore($this->path());
+            $id = $store->create('/workspace', 'm');
+            foreach ($older as $message) {
+                $store->append($id, $message);
+            }
+            $kept = $store->append($id, Message::user('do it'));
+            $store->append($id, new Compaction('summary', $kept->id, 100, 10));
+            $this->assertSentTheSame($store, $id, null);
+            return array_map(static fn (Entry $entry): ?string => $entry->message()?->text, $store->recent($id));
+        };
+
+        self::assertSame(['a photo', 'do it', null], $build(Message::user('an old photo', [$image]), Message::user('a photo', [$image]), new Message('assistant', 'nice'), Message::user('and now')), 'The latest one with images, though compacted away.');
+        self::assertSame(['do it', null], $build(Message::user('words alone'), new Message('assistant', 'fine')));
+        self::assertSame(
+            ['a guest wrote', 'do it', null],
+            $build(Message::user('a photo', [$image]), new Message('user', 'a guest wrote', meta: ['inherit_images' => false])),
+            'One that says earlier images no longer apply still says so.',
+        );
+    }
+
+    /**
+     * The context built from recent() is the one built from the whole path.
+     */
+    private function assertSentTheSame(SqliteStore $store, string $id, ?int $first): void
+    {
+        $recent = $store->recent($id);
+        self::assertEquals(\Bia\Agent\Context::build($store->path($id)), \Bia\Agent\Context::build($recent));
+        if ($first !== null) {
+            self::assertSame($first, $recent[0]->id, 'Nothing older is read.');
+        }
+        $images = new \ReflectionMethod(\Bia\Agent\Agent::class, 'lastImages');
+        self::assertEquals($images->invoke(null, $store->path($id)), $images->invoke(null, $recent));
     }
 
     public function testAForkSharesHistoryAndThenGoesItsOwnWay(): void

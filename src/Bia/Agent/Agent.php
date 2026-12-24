@@ -108,7 +108,7 @@ final readonly class Agent
     public function run(string $sessionId, string $prompt, string $system = '', ?Cancellation $cancellation = null, ?\Closure $steer = null, array $images = [], bool $inheritImages = true, ?\Closure $steered = null): ModelResult
     {
         return $this->leased($sessionId, function () use ($sessionId, $prompt, $system, $cancellation, $steer, $images, $inheritImages, $steered): ModelResult {
-            $entries = $this->sessions->path($sessionId);
+            $entries = $this->sessions->recent($sessionId);
             $this->recoverExecutions($sessionId, $entries);
             // How long the conversation rested before this prompt: past the cache's life, compacting is nearly free.
             $idle = $this->compactor?->idle($entries) ?? 0.0;
@@ -128,7 +128,7 @@ final readonly class Agent
     public function resume(string $sessionId, string $system = '', ?Cancellation $cancellation = null, ?\Closure $steer = null, ?\Closure $steered = null): ModelResult
     {
         return $this->leased($sessionId, function () use ($sessionId, $system, $cancellation, $steer, $steered): ModelResult {
-            $entries = $this->sessions->path($sessionId);
+            $entries = $this->sessions->recent($sessionId);
             $idle = $this->compactor?->idle($entries) ?? 0.0;
             return $this->loop($sessionId, $entries, $idle, $system, $cancellation, $steer, [], continued: true, steered: $steered);
         });
@@ -466,7 +466,7 @@ final readonly class Agent
             return null;
         }
         return $this->leased($sessionId, function () use ($sessionId, $cancellation): ?Compaction {
-            $context = Context::build($this->sessions->path($sessionId));
+            $context = Context::build($this->sessions->recent($sessionId));
             $entry = $this->compactEntries($sessionId, $context, $this->compactor?->tokens($context, '', $this->tools->definitions()) ?? 0, $cancellation);
             $payload = $entry?->payload;
             return $payload instanceof Compaction ? $payload : null;

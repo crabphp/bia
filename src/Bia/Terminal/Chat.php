@@ -1051,7 +1051,7 @@ final class Chat
         if ($this->sessionId === null || $this->agent === null) {
             return false;
         }
-        foreach (array_reverse($this->sessions->path($this->sessionId)) as $entry) {
+        foreach (array_reverse($this->sessions->recent($this->sessionId)) as $entry) {
             $message = $entry->message();
             if ($message !== null) {
                 return $message->role === 'tool' || $message->role === 'user';
