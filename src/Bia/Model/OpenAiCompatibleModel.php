@@ -164,10 +164,8 @@ final readonly class OpenAiCompatibleModel implements Model
                 $emit(ModelEvent::reasoning($thought));
             }
             self::collectToolCalls($data, $toolBuffers);
-            if (isset($data['usage']) && is_array($data['usage'])) {
-                $usage = self::usage($data['usage']);
-                $emit(ModelEvent::usage($usage));
-            }
+            // Some tell it with every piece: the last one counts, told once at the end.
+            $usage = self::usage($data['usage'] ?? null) ?: $usage;
             $reason = $data['choices'][0]['finish_reason'] ?? null;
             if (is_string($reason) && $reason !== '') {
                 $finishReason = $reason;
@@ -183,6 +181,9 @@ final readonly class OpenAiCompatibleModel implements Model
         );
         foreach ($toolCalls as $toolCall) {
             $emit(ModelEvent::toolCall($toolCall->toArray()));
+        }
+        if ($usage !== []) {
+            $emit(ModelEvent::usage($usage));
         }
         $emit(ModelEvent::completed(['finish_reason' => $finishReason, 'usage' => $usage]));
         return new ModelResult($text, $finishReason, $usage, $toolCalls, $raw, $reasoning, reasoningField: $field);

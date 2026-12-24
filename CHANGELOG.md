@@ -19,6 +19,8 @@
 - `bia setup` offers `claude-sonnet-5-6` for Anthropic: the model it offered
   was retired in November.
 - `/model` lists all of Anthropic's models, not the first twenty.
+- Tokens and speed on the screen are counted once for providers that tell them
+  more than once in an answer. `/usage` was right.
 
 ## 0.1.19 (2026-12-24)
 

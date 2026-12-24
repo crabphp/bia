@@ -24,7 +24,7 @@ final class ModelTest extends TestCase
         $http = new FakeClient([
             'POST https://proxy.example/v1/chat/completions' => FakeClient::response(
                 200,
-                "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"
+                "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}],\"usage\":{\"total_tokens\":1}}\n\n"
                 . "data: {\"choices\":[{\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":2}}\n\n"
                 . "data: [DONE]\n\n",
                 ['Content-Type' => 'text/event-stream'],
@@ -44,7 +44,7 @@ final class ModelTest extends TestCase
 
         self::assertSame('hi!', $result->text);
         self::assertSame(['total' => 2], $result->usage);
-        self::assertSame(['text_delta', 'text_delta', 'usage', 'completed'], array_map(static fn (ModelEvent $event): string => $event->type, $events));
+        self::assertSame(['text_delta', 'text_delta', 'usage', 'completed'], array_map(static fn (ModelEvent $event): string => $event->type, $events), 'The tokens are told once, though the server tells them with every piece.');
         self::assertCount(1, $http->sent('POST https://proxy.example/v1/chat/completions'));
     }
 
