@@ -568,15 +568,16 @@ final readonly class OpenAiCompatibleModel implements Model
     /**
      * Keeps the completed form of each output item. Streaming Responses emits
      * an incomplete `added` item before its completed `done` item, so the item
-     * id is used to replace the earlier form while retaining output order.
+     * id is used to replace the earlier form while retaining output order. An
+     * item without one is known by its call, or by being the same item again.
      *
      * @param list<array<string, mixed>> $items
      * @param array<string, array<string, mixed>> $outputItems
      */
     private static function collectResponsesItems(array $items, array &$outputItems): void
     {
-        foreach ($items as $index => $item) {
-            $key = (string) ($item['id'] ?? count($outputItems) . ':' . $index);
+        foreach ($items as $item) {
+            $key = (string) ($item['id'] ?? $item['call_id'] ?? hash('xxh128', (string) json_encode($item)));
             $outputItems[$key] = $item;
         }
     }
@@ -643,12 +644,12 @@ final readonly class OpenAiCompatibleModel implements Model
             return [];
         }
         $calls = [];
-        foreach ($output as $index => $item) {
+        foreach ($output as $item) {
             if (!is_array($item) || ($item['type'] ?? '') !== 'function_call') {
                 continue;
             }
             $calls[] = self::call(
-                (string) ($item['call_id'] ?? $item['id'] ?? "tool_{$index}"),
+                self::id($item['call_id'] ?? null, $item['id'] ?? null),
                 (string) ($item['name'] ?? ''),
                 $item['arguments'] ?? [],
             );
@@ -667,13 +668,13 @@ final readonly class OpenAiCompatibleModel implements Model
         }
         if ($type === 'response.function_call_arguments.delta') {
             $key = (string) ($data['item_id'] ?? $data['call_id'] ?? $data['output_index'] ?? count($buffers));
-            $buffers[$key] ??= ['id' => (string) ($data['call_id'] ?? $key), 'name' => '', 'arguments' => ''];
+            $buffers[$key] ??= ['id' => self::id($data['call_id'] ?? null, $data['item_id'] ?? null), 'name' => '', 'arguments' => ''];
             if (is_string($data['delta'] ?? null)) {
                 $buffers[$key]['arguments'] .= $data['delta'];
             }
         } elseif ($type === 'response.function_call_arguments.done') {
             $key = (string) ($data['item_id'] ?? $data['call_id'] ?? $data['output_index'] ?? count($buffers));
-            $buffers[$key] ??= ['id' => (string) ($data['call_id'] ?? $key), 'name' => '', 'arguments' => ''];
+            $buffers[$key] ??= ['id' => self::id($data['call_id'] ?? null, $data['item_id'] ?? null), 'name' => '', 'arguments' => ''];
             if (is_string($data['arguments'] ?? null)) {
                 $buffers[$key]['arguments'] = $data['arguments'];
             }
@@ -691,7 +692,7 @@ final readonly class OpenAiCompatibleModel implements Model
         }
         $key = (string) ($item['id'] ?? $item['call_id'] ?? count($buffers));
         $buffers[$key] ??= [
-            'id' => (string) ($item['call_id'] ?? $item['id'] ?? "tool_{$key}"),
+            'id' => self::id($item['call_id'] ?? null, $item['id'] ?? null),
             'name' => '',
             'arguments' => '',
         ];
@@ -848,7 +849,7 @@ final readonly class OpenAiCompatibleModel implements Model
             return [];
         }
         $result = [];
-        foreach ($calls as $index => $call) {
+        foreach ($calls as $call) {
             if (!is_array($call)) {
                 continue;
             }
@@ -857,9 +858,24 @@ final readonly class OpenAiCompatibleModel implements Model
             if (!is_string($name)) {
                 continue;
             }
-            $result[] = self::call((string) ($call['id'] ?? "tool_{$index}"), $name, $function['arguments'] ?? []);
+            $result[] = self::call(self::id($call['id'] ?? null), $name, $function['arguments'] ?? []);
         }
         return $result;
+    }
+
+    /**
+     * A call's id: the first given, or one of its own where the provider
+     * gives none. Its result, its saved output and its journal entry go by
+     * it, so no two calls of a session may share one.
+     */
+    private static function id(mixed ...$given): string
+    {
+        foreach ($given as $id) {
+            if (is_int($id) || (is_string($id) && $id !== '')) {
+                return (string) $id;
+            }
+        }
+        return 'call_' . bin2hex(random_bytes(12));
     }
 
     /**
@@ -922,8 +938,8 @@ final readonly class OpenAiCompatibleModel implements Model
             }
             $key = (string) ($call['index'] ?? $index);
             $function = is_array($call['function'] ?? null) ? $call['function'] : [];
-            $buffers[$key] ??= ['id' => (string) ($call['id'] ?? "tool_{$key}"), 'name' => '', 'arguments' => ''];
-            if (isset($call['id']) && is_string($call['id'])) {
+            $buffers[$key] ??= ['id' => self::id($call['id'] ?? null), 'name' => '', 'arguments' => ''];
+            if (is_string($call['id'] ?? null) && $call['id'] !== '') {
                 $buffers[$key]['id'] = $call['id'];
             }
             if (isset($function['name']) && is_string($function['name'])) {

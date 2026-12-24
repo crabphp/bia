@@ -71,6 +71,42 @@ final class ModelTest extends TestCase
         self::assertArrayNotHasKey('reasoning_effort', $body, 'No effort is sent unless one was chosen.');
     }
 
+    public function testACallTheProviderGivesNoIdGetsOneOfItsOwn(): void
+    {
+        $delta = static fn (array $calls): string => 'data: ' . json_encode(['choices' => [['delta' => ['tool_calls' => $calls]]]]) . "\n\n";
+        $body = $delta([['index' => 0, 'function' => ['name' => 'big', 'arguments' => '{']], ['index' => 1, 'id' => 'given', 'function' => ['name' => 'big', 'arguments' => '{}']]])
+            . $delta([['index' => 0, 'id' => '', 'function' => ['arguments' => '}']], ['index' => 1, 'id' => '', 'function' => ['arguments' => '']]])
+            . "data: [DONE]\n\n";
+        $http = new FakeClient(['POST https://proxy.example/v1/chat/completions' => FakeClient::response(200, $body, ['Content-Type' => 'text/event-stream'])]);
+        $model = new OpenAiCompatibleModel($http, 'https://proxy.example/v1', 'key', 'test');
+        $ask = static fn (): array => Loop::run(static fn ($cancellation) => $model->stream(new ModelRequest('test', [new Message('user', 'hi')]), static function (): void {}, $cancellation))->toolCalls;
+
+        [$first, $second] = [$ask(), $ask()];
+
+        self::assertCount(2, $first);
+        self::assertNotSame('', $first[0]->id);
+        self::assertNotSame($first[0]->id, $second[0]->id, 'Two steps never share one: results, saved outputs and the journal go by it.');
+        self::assertSame('given', $first[1]->id, 'An id given stays, whatever empty one comes after it.');
+        self::assertSame([], $first[0]->arguments);
+        self::assertNull($first[0]->error);
+    }
+
+    public function testAResponsesItemWithoutAnIdIsSentBackOnce(): void
+    {
+        $call = ['type' => 'function_call', 'call_id' => 'c1', 'name' => 'read_file', 'arguments' => '{"path":"a"}'];
+        $words = ['type' => 'message', 'role' => 'assistant', 'content' => [['type' => 'output_text', 'text' => 'Reading.']]];
+        $event = static fn (array $data): string => 'data: ' . json_encode($data) . "\n\n";
+        $body = $event(['type' => 'response.output_item.done', 'item' => $words]) . $event(['type' => 'response.output_item.done', 'item' => $call])
+            . $event(['type' => 'response.completed', 'response' => ['status' => 'completed', 'output' => [$words, $call]]]);
+        $http = new FakeClient(['POST https://proxy.example/v1/responses' => FakeClient::response(200, $body, ['Content-Type' => 'text/event-stream'])]);
+        $model = new OpenAiCompatibleModel($http, 'https://proxy.example/v1', 'key', 'test', wireApi: 'responses');
+
+        $result = Loop::run(static fn ($cancellation) => $model->stream(new ModelRequest('test', [new Message('user', 'hi')]), static function (): void {}, $cancellation));
+
+        self::assertSame([$words, $call], $result->raw['_bia_responses_output'], 'Twice, the provider refuses the next request.');
+        self::assertCount(1, $result->toolCalls);
+    }
+
     public function testResponsesWireSendsInputToResponsesAndNormalizesItsEvents(): void
     {
         $http = new FakeClient([

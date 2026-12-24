@@ -108,8 +108,8 @@ bia doctor
 
 For an installed binary, `bia update` downloads the latest release, checks its
 `SHA256SUMS`, tests it once, and then replaces the old file. Bia can also check
-GitHub in the background once a day and show the update command when a release
-is available; set `update.check => false` to turn that off. A source checkout
+GitHub in the background once a day, also while a conversation stays open, and
+show the update command when a release is available; set `update.check => false` to turn that off. A source checkout
 is updated with `git pull` and `composer install` instead.
 
 ### From source with Composer

@@ -67,6 +67,9 @@ final class Chat
     /** Seconds her eyes stay shut. */
     private const BLINK = 0.14;
 
+    /** Seconds between looks for a newer Bia: at the answer kept, as GitHub is asked once a day at most. */
+    private float $updateEvery = 3600.0;
+
     /** The banner's line with the mascot's eyes, and the timers blinking them. */
     private ?int $bannerLine = null;
     /** @var list<string> */
@@ -151,7 +154,7 @@ final class Chat
      * @param \Closure(Config): Agent $makeAgent Builds the agent for a model, as /model switches.
      * @param (\Closure(Config): array{config: Config, system: string, mcp: array<string, mixed>, agent: \Closure(Config): Agent})|null $reload
      *        Reads the config and instructions again, on the model and effort of the config given, as /reload asks.
-     * @param (\Closure(Cancellation): ?string)|null $update Finds whether a newer Bia is out, in the background.
+     * @param (\Closure(Cancellation): ?string)|null $update Finds whether a newer Bia is out, in the background, now and then.
      */
     public function __construct(
         private readonly Terminal $terminal,
@@ -1537,19 +1540,37 @@ final class Chat
     }
 
     /**
-     * Says a newer Bia is out, once it is known; nothing when it is not,
-     * or when it could not be found.
+     * Says a newer Bia is out, once for each version: at the start, and
+     * while the conversation stays open, for days perhaps, as one comes
+     * out. Nothing is said when none is, or when it could not be found;
+     * during a turn it waits for its end, rather than cut into the answer.
      */
     private function checkUpdate(Cancellation $cancellation): void
     {
+        $loop = EventLoop::current();
+        $said = null;
         try {
-            $newer = ($this->update)($cancellation);
-        } catch (\Throwable) {
-            return;
-        }
-        if ($newer !== null && $this->running) {
-            $this->note("Bia {$newer} is out · bia update");
-            $this->draw();
+            while (true) {
+                try {
+                    $newer = ($this->update)($cancellation);
+                } catch (CancelledException $cancelled) {
+                    throw $cancelled;
+                } catch (\Throwable) {
+                    $newer = null;
+                }
+                if ($newer !== null && $newer !== $said) {
+                    while ($this->turn !== null) {
+                        Async::sleep($loop, 1.0, $cancellation);
+                    }
+                    $cancellation->throwIfCancelled();
+                    $this->note("Bia {$newer} is out · bia update");
+                    $this->draw();
+                    $said = $newer;
+                }
+                Async::sleep($loop, $this->updateEvery, $cancellation);
+            }
+        } catch (CancelledException) {
+            // Bia ends.
         }
     }
 

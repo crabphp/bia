@@ -14,6 +14,9 @@ use Bia\Contracts\ToolResult;
 /** A deliberately small display protocol, never a remote tool-execution protocol. */
 final class Records
 {
+    /** Bytes of a running call's output sent at once, within Session's record limit once JSON has escaped them. */
+    private const RUNNING = 4000;
+
     public static function clean(string $text, int $limit = 8000): string
     {
         $text = preg_replace('/[\x00-\x08\x0b-\x1f\x7f\x{0080}-\x{009f}\x{202a}-\x{202e}\x{2066}-\x{2069}]/u', '', mb_scrub($text, 'UTF-8')) ?? '';
@@ -39,14 +42,23 @@ final class Records
         return $record;
     }
 
-    /** Running tool output, bounded to stay inside Session's record limit after JSON escaping. */
+    /** Running tool output: its end alone, as a viewer is shown its last lines; the whole comes with the result. */
     public static function running(ToolCall $call, string $output): array
     {
-        $record = ['type' => 'running', 'call' => self::call($call), 'text' => self::clean($output)];
-        if (strlen(json_encode($record, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) > 18000) {
-            $record['text'] = self::clean($output, 4000);
-        }
-        return $record;
+        return ['type' => 'running', 'call' => self::call($call), 'text' => self::end($output)];
+    }
+
+    /** A running record still waiting to be sent, and more of the same call's output, as one. */
+    public static function joined(array $waiting, array $more): array
+    {
+        return [...$more, 'text' => self::end($waiting['text'] . $more['text'])];
+    }
+
+    private static function end(string $output): string
+    {
+        // Cut before it is cleaned too: a command may print tens of kilobytes at a time.
+        $text = self::clean(strlen($output) > 2 * self::RUNNING ? substr($output, -2 * self::RUNNING) : $output, 2 * self::RUNNING);
+        return strlen($text) > self::RUNNING ? mb_strcut($text, strlen($text) - self::RUNNING, null, 'UTF-8') : $text;
     }
 
     /** A small allowlist, sanitized both before sending and before rendering untrusted records. */

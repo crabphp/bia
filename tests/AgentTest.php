@@ -655,6 +655,27 @@ final class AgentTest extends TestCase
         self::assertSame(1, $summarizer->calls);
     }
 
+    public function testOutputsSavedUnderOneIdAreAllKept(): void
+    {
+        [$store, $session] = $this->session();
+        $outputs = sys_get_temp_dir() . '/bia-outputs-' . bin2hex(random_bytes(4));
+        $lines = static fn (string $word): string => str_repeat("{$word}\n", 3000);
+        // Some providers number the calls of each step from nought.
+        $model = new ScriptedModel([[self::call('call_0', 'echo', ['value' => $lines('first')])], [self::call('call_0', 'echo', ['value' => $lines('second')])]]);
+        $agent = new Agent($model, 'fake', (new Registry())->add(new EchoTool()), $store, new FakeRenderer(), '/workspace', outputs: $outputs);
+
+        $agent->run($session, 'go');
+
+        $saved = [];
+        foreach (self::messages($store, $session) as $message) {
+            if ($message->role === 'tool' && preg_match('/saved at (\S+):/', $message->text, $match) === 1) {
+                $saved[] = [$match[1], substr((string) file_get_contents($match[1]), 0, 12)];
+            }
+        }
+        self::assertSame(['echoed first', 'echoed secon'], array_column($saved, 1), 'Each note leads to its own output.');
+        self::assertNotSame($saved[0][0], $saved[1][0]);
+    }
+
     public function testAToolsDataThatIsNotUtf8DoesNotEndTheTurn(): void
     {
         $root = sys_get_temp_dir() . '/bia-latin1-' . bin2hex(random_bytes(4));

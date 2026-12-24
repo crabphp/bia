@@ -752,7 +752,11 @@ final readonly class Agent
             return null;
         }
         $directory = $this->outputs . '/' . preg_replace('/[^A-Za-z0-9_-]/', '_', $sessionId);
-        $path = $directory . '/' . preg_replace('/[^A-Za-z0-9_-]/', '_', $name) . '.txt';
+        $base = $directory . '/' . preg_replace('/[^A-Za-z0-9_-]/', '_', $name);
+        // Some providers give calls of different steps one id: an earlier output, named in a note, is never written over.
+        for ($path = "{$base}.txt", $n = 2; file_exists($path); $n++) {
+            $path = "{$base}-{$n}.txt";
+        }
         if ((!is_dir($directory) && !@mkdir($directory, 0700, true) && !is_dir($directory)) || @file_put_contents($path, $text) === false) {
             return null;
         }

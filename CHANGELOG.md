@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.19 (2026-12-24)
+
+- A command that prints a lot no longer ends a shared session: a guest is
+  sent the end of its output as it runs, not all of it, and the result as
+  before.
+- A tool call the provider gives no id gets one of its own. Every step's
+  calls had the same ones, so a long output saved in full was written over
+  by a later one, and its note led to the wrong text. Outputs saved under an
+  id a provider uses again are all kept too.
+- On a Responses API provider that gives its items no id, each is sent back
+  once, not twice.
+- A Bia left open says when a newer one comes out, not only as it starts;
+  GitHub is still asked once a day at most.
+
 ## 0.1.18 (2026-12-24)
 
 - An MCP tool's text limits count characters, as JSON Schema has them, not

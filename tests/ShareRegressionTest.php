@@ -222,6 +222,78 @@ final class ShareRegressionTest extends TestCase
         }
     }
 
+    public function testACommandPrintingALotDoesNotEndTheShare(): void
+    {
+        $received = [];
+        $host = new Session(true, static fn () => null, static fn () => null);
+        $guest = new Session(false, static fn () => null, function (array $r) use (&$received): void { $received[] = $r; }, $host->invite);
+        $call = new ToolCall('run-1', 'shell', ['command' => 'npm test']);
+        try {
+            $host->receive($guest->packet());
+            $host->approve($guest->identity->publicKey());
+            $guest->receive($host->packet());
+            $host->publish(['type' => 'text', 'text' => 'Running the tests.']);
+            $host->publish(Records::running($call, ''));
+            // Thirty megabytes, half a minute of it, while the guest is slow to answer: a packet each second or so.
+            for ($i = 1; $i <= 480; $i++) {
+                $host->publish(Records::running($call, str_repeat("ok {$i} renders\n", 4000)));
+                if ($i % 16 === 0) {
+                    $guest->receive($host->packet());
+                    $host->receive($guest->packet());
+                }
+            }
+            self::assertTrue($host->active(), 'What a guest has yet to see of a running command is its end, not all of it.');
+            $host->publish(Records::tool($call, new ToolResult('480 passed')));
+            for ($round = 0; $round < 5; $round++) {
+                $guest->receive($host->packet());
+                $host->receive($guest->packet());
+            }
+        } finally {
+            $host->stop(); $guest->stop();
+        }
+
+        self::assertSame('text', $received[0]['type']);
+        self::assertSame('tool', $received[array_key_last($received)]['type'], 'The result comes after all of its output.');
+        self::assertSame('480 passed', $received[array_key_last($received)]['text']);
+        $running = array_values(array_filter($received, static fn (array $r): bool => $r['type'] === 'running'));
+        self::assertLessThan(40, count($running), 'One at most waits at a time.');
+        self::assertStringEndsWith("ok 480 renders\n", $running[array_key_last($running)]['text'], 'The newest of it is what is seen.');
+    }
+
+    public function testOutputOfACallIsNeverTakenForAnEarlierOneOfItsId(): void
+    {
+        $host = new Session(true, static fn () => null, static fn () => null);
+        $guest = new Session(false, static fn () => null, static fn () => null, $host->invite);
+        $call = new ToolCall('call_0', 'shell', ['command' => 'date']);
+        $other = new ToolCall('call_1', 'shell', ['command' => 'ls']);
+        try {
+            $host->receive($guest->packet());
+            $host->approve($guest->identity->publicKey());
+            $host->publish(Records::running($call, 'one '));
+            $host->publish(Records::running($other, 'files'));
+            $host->publish(Records::running($call, 'two'));
+            $host->publish(Records::tool($call, new ToolResult('done')));
+            $host->publish(Records::running($call, 'three'));
+            $records = $guest->identity->open($host->packet())['payload']['records'];
+        } finally {
+            $host->stop(); $guest->stop();
+        }
+
+        self::assertSame(
+            [['running', 'call_1', 'files'], ['running', 'call_0', 'one two'], ['tool', 'call_0', 'done'], ['running', 'call_0', 'three']],
+            array_map(static fn (array $r): array => [$r['type'], $r['call']['id'], $r['text']], $records),
+        );
+    }
+
+    public function testRunningOutputIsCutToItsEnd(): void
+    {
+        $text = Records::running(new ToolCall('c', 'shell', []), str_repeat("ế line\n", 9000) . "the last\e[0m line")['text'];
+
+        self::assertLessThanOrEqual(4000, strlen($text));
+        self::assertTrue(mb_check_encoding($text, 'UTF-8'));
+        self::assertStringEndsWith('the last[0m line', $text, 'Its end is what a viewer is shown; no escape code goes with it.');
+    }
+
     public function testStreamingBurstCoalescesInsteadOfOverflowingOutbox(): void
     {
         $received = [];

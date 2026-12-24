@@ -247,7 +247,8 @@ to see it says the new version, and renames it over the old one.
 
 A conversation's `Check` runs as a task after the first screen, like the
 MCP servers, and is cancelled when Bia ends; nothing waits on it. Its
-answer is kept a day in `cache/update.json`. It finds GitHub's address
+answer is kept a day in `cache/update.json`, and looked at again each hour
+the conversation stays open. It finds GitHub's address
 over UDP only: the system's resolver, Crab's fallback, would hold the
 process.
 

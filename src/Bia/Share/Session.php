@@ -225,7 +225,13 @@ final class Session
     public function publish(array $record): void
     {
         if (!$this->ready()) { return; }
-        $bytes = strlen(json_encode($record, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        // A command may print faster than relays carry it: what waits of its output is one record, its end.
+        if (($at = $this->waitingOutput($record)) !== null) {
+            $this->batchBytes -= self::size($this->batch[$at]);
+            $record = Records::joined($this->batch[$at], $record);
+            array_splice($this->batch, $at, 1);
+        }
+        $bytes = self::size($record);
         if ($bytes > 18000) {
             $this->stop();
             ($this->notice)('Share ended · record exceeds transport limit');
@@ -238,6 +244,24 @@ final class Session
             $this->stop();
             ($this->notice)('Share ended · peer fell too far behind');
         }
+    }
+
+    /** Where output of the same running call still waits to be sent; none once its result does. */
+    private function waitingOutput(array $record): ?int
+    {
+        if (($record['type'] ?? null) !== 'running') { return null; }
+        for ($at = count($this->batch) - 1; $at >= 0; $at--) {
+            $waiting = $this->batch[$at];
+            if (in_array($waiting['type'] ?? null, ['running', 'tool'], true) && $waiting['call']['id'] === $record['call']['id']) {
+                return $waiting['type'] === 'running' ? $at : null;
+            }
+        }
+        return null;
+    }
+
+    private static function size(array $record): int
+    {
+        return strlen(json_encode($record, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
     private function flush(): void
