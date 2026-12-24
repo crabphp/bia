@@ -190,6 +190,9 @@ final class Inspection
                     $line .= ' · cached ' . number_format((int) $usage['cache_read'])
                         . ($usage['input'] > 0 ? ' (' . (int) round($usage['cache_read'] * 100 / $usage['input']) . '%)' : '');
                 }
+                if (($usage['cache_write'] ?? 0) > 0) {
+                    $line .= ' · written to it ' . number_format((int) $usage['cache_write']);
+                }
                 $line .= ' · out ' . number_format((int) ($usage['output'] ?? 0));
                 $rows[] = ['Usage', $line];
             } else {

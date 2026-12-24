@@ -17,6 +17,7 @@ use Bia\Contracts\ToolContext;
 use Bia\Contracts\ToolDefinition;
 use Bia\Contracts\ToolResult;
 use Bia\Agent\Compactor;
+use Bia\Agent\Context;
 use Bia\Contracts\Entry;
 use Bia\Model\ModelException;
 use Bia\Session\SqliteStore;
@@ -655,6 +656,59 @@ final class AgentTest extends TestCase
         self::assertSame(1, $summarizer->calls);
     }
 
+    public function testTheSystemPromptASessionBeganWithGoesOnAndWhatChangedIsToldOnce(): void
+    {
+        [$store, $session] = $this->session();
+        $model = new ScriptedModel([]);
+        $agent = new Agent($model, 'fake', new Registry(), $store, new FakeRenderer(), '/workspace', prompts: $store);
+        $prompt = static fn (string $date): string => "You are Bia.\n\n# Environment\n\n- Date: {$date}";
+        $sent = static fn (int $request): array => array_map(static fn (Message $m): string => $m->text, $model->requests[$request]->messages);
+
+        $agent->run($session, 'one', $prompt('Monday'));
+        $agent->run($session, 'two', $prompt('Tuesday'));
+        $agent->run($session, 'three', $prompt('Tuesday'));
+        $agent->run($session, 'four', $prompt('Monday'));
+
+        self::assertSame(['two', 'three'], [strtok($sent(1)[3], "\n"), $sent(2)[5]], 'Told once.');
+        self::assertStringContainsString("changed since. These parts now read as follows, in place of what they said:]\n\n# Environment\n\n- Date: Tuesday", $sent(1)[3]);
+        self::assertStringContainsString('- Date: Monday', $sent(3)[7], 'And told as it changes back.');
+        foreach ([0, 1, 2] as $request) {
+            self::assertSame($sent($request), array_slice($sent($request + 1), 0, count($sent($request))), 'Each request begins as the one before it: the provider has it cached.');
+        }
+        self::assertSame('two', self::messages($store, $session)[2]->text, 'What the user wrote is kept as they wrote it.');
+    }
+
+    public function testAfterACompactionThePromptOfNowLeads(): void
+    {
+        [$store, $session] = $this->longSession();
+        $model = new ScriptedModel([]);
+        $agent = new Agent($model, 'fake', new Registry(), $store, new FakeRenderer(), '/workspace', new Compactor(new SummarizingModel(), 'fake', 6000, 1024, 1200), prompts: $store);
+        $store->savePrompt($session, 'the first prompt', 'the first prompt');
+
+        $agent->run($session, 'go', 'the prompt of now');
+
+        self::assertSame('the prompt of now', $model->requests[0]->messages[0]->text);
+        self::assertSame(['sent' => 'the prompt of now', 'told' => 'the prompt of now'], $store->prompt($session));
+
+        $agent->compact($session);
+        self::assertNull($store->prompt($session));
+    }
+
+    public function testATurnPickedUpWaitsToTellWhatChanged(): void
+    {
+        [$store, $session] = $this->session();
+        $store->append($session, Message::user('go'));
+        $store->savePrompt($session, 'first', 'first');
+        $model = new ScriptedModel([]);
+        $agent = new Agent($model, 'fake', new Registry(), $store, new FakeRenderer(), '/workspace', prompts: $store);
+
+        $agent->resume($session, 'now');
+        self::assertSame('first', $model->requests[0]->messages[0]->text);
+        $agent->run($session, 'next', 'now');
+        $messages = $model->requests[1]->messages;
+        self::assertStringContainsString('now', $messages[array_key_last($messages)]->text);
+    }
+
     public function testOutputsSavedUnderOneIdAreAllKept(): void
     {
         [$store, $session] = $this->session();
@@ -703,6 +757,9 @@ final class AgentTest extends TestCase
         self::assertFalse($compactor->needed(100_000, 3599.0), 'The cache is still warm.');
         self::assertFalse($compactor->needed(60_000, 7200.0), 'Too small to be worth it.');
         self::assertTrue($compactor->needed(100_000, 3600.0));
+        $replied = static fn (array $usage): int => $compactor->tokens(Context::build([new Entry(1, null, Message::user('hi')), new Entry(2, 1, new Message('assistant', 'done', meta: ['usage' => $usage]))]), '', []);
+        self::assertSame(505_000, $replied(['input' => 500_000, 'output' => 5000]));
+        self::assertSame(205_000, $replied(['input' => 500_000, 'output' => 5000, 'context' => 205_000]), 'What the conversation holds, not what its searches were billed.');
 
         // A conversation of about 6k tokens that rested two hours: compacted before the prompt.
         [$store, $session] = $this->session();

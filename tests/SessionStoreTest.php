@@ -73,6 +73,23 @@ final class SessionStoreTest extends TestCase
         self::assertSame([$waiting], array_column($store->recover($session), 'id'), 'One still to be recorded is kept.');
     }
 
+    public function testASessionKeepsThePromptItWasBegunWith(): void
+    {
+        $path = $this->path();
+        $store = new SqliteStore($path);
+        $id = $store->create('/workspace', 'm');
+        self::assertNull($store->prompt($id));
+        $store->savePrompt($id, 'first', 'first');
+        $store->close();
+
+        self::assertSame(['sent' => 'first', 'told' => 'first'], $store->prompt($id));
+        $store->savePrompt($id, 'first', 'second');
+        self::assertSame(['sent' => 'first', 'told' => 'second'], $store->prompt($id));
+        $store->forgetPrompt($id);
+        self::assertNull($store->prompt($id));
+        self::assertSame([], array_intersect(['system', 'told'], array_keys($store->list()[0])), 'Not read for a list of sessions.');
+    }
+
     public function testRunningToolIsMarkedUnknownOnRecovery(): void
     {
         $store = new SqliteStore($this->path());
@@ -274,7 +291,9 @@ final class SessionStoreTest extends TestCase
         $entry = $store->append($id, Message::user('old conversation'));
         $store->close();
         $pdo = new \PDO('sqlite:' . $path);
-        $pdo->exec('ALTER TABLE sessions DROP COLUMN title');
+        foreach (['title', 'system', 'told'] as $later) {
+            $pdo->exec("ALTER TABLE sessions DROP COLUMN {$later}");
+        }
         $pdo->exec('PRAGMA user_version = 5');
         $pdo = null;
 

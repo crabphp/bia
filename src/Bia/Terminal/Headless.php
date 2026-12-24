@@ -376,7 +376,7 @@ final class Headless
             if (!$this->serversReady) {
                 // A gateway writes as soon as Bia starts: the first turn gives the MCP servers a moment to bring their tools.
                 $this->serversReady = true;
-                ($this->mcp['manager'] ?? null)?->ready(min(5.0, (float) $this->config->get('mcp.startup_timeout', 5.0)));
+                ($this->mcp['manager'] ?? null)?->ready(min(5.0, (float) $this->config->get('mcp.startup_timeout', 5.0)), $cancellation);
             }
             $this->plugins?->emit('turn.start', ['text' => $text]);
             $result = $agent->run(

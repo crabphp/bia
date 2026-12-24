@@ -80,22 +80,27 @@ final readonly class ModelCatalog
     }
 
     /**
-     * @param array{base_url: string, api_key: ?string} $provider
+     * @param array{base_url: string, wire_api?: string, api_key: ?string} $provider
      * @return list<string>
      */
     private function fetch(array $provider, ?Cancellation $cancellation): array
     {
         $headers = ['Accept' => 'application/json'];
         if ($provider['api_key'] !== null) {
-            $headers['Authorization'] = 'Bearer ' . $provider['api_key'];
-            if (str_contains((string) parse_url($provider['base_url'], PHP_URL_HOST), 'anthropic.com')) {
+            // Anthropic takes one or the other, not both; a proxy that speaks its format, either.
+            $anthropic = str_ends_with('.' . parse_url($provider['base_url'], PHP_URL_HOST), '.anthropic.com');
+            if (!$anthropic) {
+                $headers['Authorization'] = 'Bearer ' . $provider['api_key'];
+            }
+            if ($anthropic || ($provider['wire_api'] ?? 'chat') === 'messages') {
                 $headers['x-api-key'] = $provider['api_key'];
-                $headers['anthropic-version'] = '2023-06-01';
+                $headers['anthropic-version'] = AnthropicModel::VERSION;
             }
         }
         $response = $this->http->timeout($this->timeout)->request(
             'GET',
             rtrim($provider['base_url'], '/') . '/models',
+            query: ($anthropic ?? false) ? ['limit' => 1000] : [], // twenty at a time otherwise
             headers: $headers,
             cancellation: $cancellation,
             maxBytes: 4_194_304,

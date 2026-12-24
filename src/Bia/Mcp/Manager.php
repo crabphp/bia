@@ -7,6 +7,7 @@ namespace Bia\Mcp;
 use Bia\Contracts\Tool;
 use Bia\Tool\ProcessRunner;
 use Crab\Contracts\HttpClient\Client;
+use Crab\Engine\Async\Async;
 use Crab\Engine\Async\Cancellation;
 use Crab\Engine\Async\Task;
 use Crab\Engine\EventLoop;
@@ -99,16 +100,16 @@ final class Manager
 
     /**
      * Waits until no server is still connecting, or the time is up: for a
-     * one-shot prompt, which has no next step to pick tools up at.
+     * one-shot prompt, which has no next step to pick tools up at, and for a
+     * conversation's first request: tools that come at the second make the
+     * provider read all of it again.
      */
-    public function ready(float $seconds): void
+    public function ready(float $seconds, ?Cancellation $cancellation = null): void
     {
         $until = microtime(true) + $seconds;
         $loop = EventLoop::current();
         while (microtime(true) < $until && array_filter($this->servers, static fn (array $e): bool => $e['status'] === 'connecting') !== []) {
-            $suspension = $loop->getSuspension();
-            $loop->delay(0.05, static fn () => $suspension->resume());
-            $suspension->suspend();
+            Async::sleep($loop, 0.05, $cancellation);
         }
     }
 

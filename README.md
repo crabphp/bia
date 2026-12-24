@@ -202,7 +202,7 @@ chat message.
 | Option | Effect |
 |---|---|
 | `--model NAME` | Model for this run |
-| `--base-url URL` | OpenAI-compatible API base URL |
+| `--base-url URL` | API base URL |
 | `--api-key KEY` | API key for this run |
 | `--effort LEVEL` | Reasoning effort for this run: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `default` to send none |
 | `--resume ID` | Continue a session (same as `bia resume ID`) |
@@ -680,13 +680,13 @@ Three are built in:
 | Provider | Server | Key from | Context window |
 |---|---|---|---|
 | `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | 1,050,000 |
-| `anthropic` | `https://api.anthropic.com/v1` (OpenAI-compatible endpoint) | `ANTHROPIC_API_KEY` | 1,000,000 |
+| `anthropic` | `https://api.anthropic.com/v1` (Anthropic's Messages API) | `ANTHROPIC_API_KEY` | 1,000,000 |
 | `cliproxyapi` | `http://127.0.0.1:8317/v1` ([CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)) | `CLIPROXYAPI_API_KEY` | 1,000,000 |
 
 ```sh
 export CLIPROXYAPI_API_KEY=...     # one of the api-keys in CLIProxyAPI's config.yaml
 bia --model cliproxyapi/claude-sonnet-4-6
-bia --model anthropic/claude-sonnet-4-5
+bia --model anthropic/claude-sonnet-5-6
 export BIA_MODEL=openai/gpt-5      # the default from now on
 ```
 
@@ -711,17 +711,31 @@ under `models`:
 ```
 
 A provider takes any `model` setting (`base_url`, `api_key`, `endpoint`,
-`wire_api` (`chat` or `responses`), `timeout`, `idle_timeout`,
-`context_window`). Set `wire_api` and `endpoint` to `responses` for a
-Responses provider. `--base-url`, `--api-key`,
+`wire_api` (`chat`, `responses` or `messages`), `timeout`, `idle_timeout`,
+`context_window`). Set `wire_api` to `responses` for a Responses provider, or
+to `messages` for one that speaks Anthropic's Messages API, as a proxy in
+front of Claude may. `--base-url`, `--api-key`,
 `BIA_BASE_URL` and `BIA_API_KEY` still override it. A prefix that
 names no provider stays part of the model name, so `meta/llama-4` on
 OpenRouter works as before. A project's `.agents/bia.json` may pick a
 provider's model but never define or change a provider.
 
+### Anthropic
+
+Claude is asked through Anthropic's own Messages API. The prompt is cached, so
+a step pays in full only for what is new in it; `/inspect` shows what was read
+from the cache. `/effort` sets how hard Claude thinks, and its thinking goes
+back to it at each step.
+
+- How many tokens a model takes and gives is asked of the server, once a day.
+- A request Claude declines is answered by another Claude model where
+  Anthropic has one for it, and Bia says which.
+- `'wire_api' => 'chat'` on the provider goes back to Anthropic's
+  OpenAI-compatible endpoint, without any of this.
+
 ### Web search
 
-A Responses API provider may search the web itself, as OpenAI's does: set
+A Responses API provider, or Anthropic, may search the web itself: set
 `web_search` on it, and the model searches and opens pages within its
 reply, with no key or tool of Bia's. What it did shows among the reads,
 `Searched the web for "…"` and `Opened php.net/downloads`.
@@ -729,6 +743,7 @@ reply, with no key or tool of Bia's. What it did shows among the reads,
 ```php
 'providers' => [
     'openai' => ['wire_api' => 'responses', 'web_search' => true],
+    'anthropic' => ['web_search' => true],
 ],
 ```
 
@@ -744,7 +759,7 @@ request that would be wrong anywhere (a `400`, a context too long).
 
 ```php
 'fallback' => [
-    'models' => ['anthropic/claude-sonnet-4-5', 'openai/gpt-5'],
+    'models' => ['anthropic/claude-sonnet-5-6', 'openai/gpt-5'],
     'cooldown' => 300.0,
 ],
 ```
@@ -783,7 +798,7 @@ with the offending keys named. `bia init` creates one.
 | `BIA_BASE_URL` | `model.base_url` |
 | `BIA_MODEL` | `model.name`, e.g. `cliproxyapi/claude-sonnet-4-6` |
 | `BIA_PROVIDER` | `model.provider` |
-| `BIA_WIRE_API` | `model.wire_api`, `chat` or `responses` |
+| `BIA_WIRE_API` | `model.wire_api`, `chat`, `responses` or `messages` |
 | `BIA_HOME` | Where Bia keeps its files, `~/.bia` by default |
 | `NO_COLOR` | Plain tool lines |
 
@@ -926,9 +941,8 @@ provider.
 
 ## Status and limits
 
-Bia is at 0.1.11. Not yet built:
-- **Only OpenAI-compatible wire formats.** Native Anthropic Messages and
-  Gemini adapters are planned.
+Not yet built:
+- **No native Gemini.** Its OpenAI-compatible endpoint works.
 - **No native Windows.** Bia runs in WSL there.
 - **No sandbox.** The agent has your permissions in the workspace and beyond
   it through `shell`.

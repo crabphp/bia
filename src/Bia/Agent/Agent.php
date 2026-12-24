@@ -15,6 +15,7 @@ use Bia\Contracts\ModelResult;
 use Bia\Contracts\Renderer;
 use Bia\Contracts\SessionLeases;
 use Bia\Contracts\SessionStore;
+use Bia\Contracts\SystemPrompts;
 use Bia\Contracts\ToolCall;
 use Bia\Contracts\ToolContext;
 use Bia\Contracts\ToolResult;
@@ -91,6 +92,7 @@ final readonly class Agent
         private ?\Closure $remind = null,
         private ?Title $title = null,
         private ?SessionLeases $leases = null,
+        private ?SystemPrompts $prompts = null,
     ) {
         if ($this->maxOutputBytes < 1024 || $this->maxOutputLines < 10) {
             throw new \InvalidArgumentException('An agent needs room for tool output.');
@@ -112,8 +114,12 @@ final readonly class Agent
             $this->recoverExecutions($sessionId, $entries);
             // How long the conversation rested before this prompt: past the cache's life, compacting is nearly free.
             $idle = $this->compactor?->idle($entries) ?? 0.0;
-            $entries[] = $this->sessions->append($sessionId, $this->user(self::clean($prompt), $images, $inheritImages));
-            return $this->loop($sessionId, $entries, $idle, $system, $cancellation, $steer, $images, continued: false, steered: $steered);
+            [$sent, $changes] = $this->led($sessionId, $system);
+            $entries[] = $this->sessions->append($sessionId, $this->user(self::clean($prompt), $images, $inheritImages, $changes));
+            if ($changes !== '') {
+                $this->prompts?->savePrompt($sessionId, $sent, $system); // told of now, with this message
+            }
+            return $this->loop($sessionId, $entries, $idle, $sent, $system, $cancellation, $steer, $images, continued: false, steered: $steered);
         });
     }
 
@@ -130,7 +136,8 @@ final readonly class Agent
         return $this->leased($sessionId, function () use ($sessionId, $system, $cancellation, $steer, $steered): ModelResult {
             $entries = $this->sessions->recent($sessionId);
             $idle = $this->compactor?->idle($entries) ?? 0.0;
-            return $this->loop($sessionId, $entries, $idle, $system, $cancellation, $steer, [], continued: true, steered: $steered);
+            [$sent] = $this->led($sessionId, $system); // what changed waits for a message to go with
+            return $this->loop($sessionId, $entries, $idle, $sent, $system, $cancellation, $steer, [], continued: true, steered: $steered);
         });
     }
 
@@ -156,13 +163,34 @@ final readonly class Agent
     }
 
     /**
+     * The system prompt that leads a session's requests, the one it was
+     * begun with, and what changed in it since the model was last told.
+     *
+     * @return array{string, string}
+     */
+    private function led(string $sessionId, string $system): array
+    {
+        if ($this->prompts === null || $system === '') {
+            return [$system, ''];
+        }
+        $kept = $this->prompts->prompt($sessionId);
+        if ($kept === null) {
+            $this->prompts->savePrompt($sessionId, $system, $system);
+            return [$system, ''];
+        }
+        return [$kept['sent'], $kept['told'] === $system ? '' : SystemPrompt::changes($kept['told'], $system)];
+    }
+
+    /**
      * @param list<Entry> $entries
+     * @param string $system What leads each request.
+     * @param string $latest The system prompt of now, which leads them once the conversation is compacted.
      * @param \Closure(): list<string|Message>|null $steer
      * @param list<\Bia\Contracts\Image> $images
      * @param bool $continued Whether this turn continues work already done, worth more patience with a failing provider.
      * @param (\Closure(): ?float)|null $steered
      */
-    private function loop(string $sessionId, array $entries, float $idle, string $system, ?Cancellation $cancellation, ?\Closure $steer, array $images, bool $continued, ?\Closure $steered = null): ModelResult
+    private function loop(string $sessionId, array $entries, float $idle, string $system, string $latest, ?Cancellation $cancellation, ?\Closure $steer, array $images, bool $continued, ?\Closure $steered = null): ModelResult
     {
         $this->recoverExecutions($sessionId, $entries);
         // A short follow-up such as "do it" still refers to the image in the
@@ -204,6 +232,7 @@ final readonly class Agent
                     && ($entry = $this->prune($sessionId, $context, $tokens, $rested) ?? $this->compactEntries($sessionId, $context, $tokens, $cancellation, invested: $continued || $turn > 0)) !== null) {
                     $entries[] = $entry;
                     $context = Context::build($entries);
+                    $system = $this->ledAfter($sessionId, $entry, $system, $latest);
                 }
             }
             $messages = $context->messages();
@@ -224,6 +253,7 @@ final readonly class Agent
                     throw $error;
                 }
                 $entries[] = $entry;
+                $system = $this->ledAfter($sessionId, $entry, $system, $latest);
                 $turn--;
                 continue;
             }
@@ -239,6 +269,7 @@ final readonly class Agent
                     'model' => $result->model !== '' ? $result->model : $this->modelName,
                     'reasoning_field' => $result->reasoningField,
                     'responses_output' => $result->raw['_bia_responses_output'] ?? null,
+                    'replay' => $result->raw['_bia_replay'] ?? null, // the reply as its provider sent it, for that provider to read again
                 ]),
             ));
             if ($result->toolCalls === []) {
@@ -277,16 +308,31 @@ final readonly class Agent
     }
 
     /**
+     * Once a conversation is compacted, what was read of it before is of no
+     * more use, and what the model was told since may be in the part gone:
+     * the system prompt of now leads from here.
+     */
+    private function ledAfter(string $sessionId, Entry $entry, string $system, string $latest): string
+    {
+        if ($this->prompts === null || !$entry->payload instanceof Compaction || $latest === '') {
+            return $system;
+        }
+        $this->prompts->savePrompt($sessionId, $latest, $latest);
+        return $latest;
+    }
+
+    /**
      * The user's message as it is stored: what they wrote, and beside it
      * what Bia reminds the model of on reading it, which Context sends
      * after the text and no one is shown.
      *
      * @param list<\Bia\Contracts\Image> $images
+     * @param string $changes What changed in the system prompt since the model was last told.
      */
-    private function user(string $text, array $images = [], bool $inheritImages = true): Message
+    private function user(string $text, array $images = [], bool $inheritImages = true, string $changes = ''): Message
     {
-        $reminder = $this->remind !== null ? ($this->remind)($text) : null;
-        $meta = $reminder !== null ? ['reminder' => $reminder] : [];
+        $reminder = implode("\n\n", array_filter([$this->remind !== null ? (string) ($this->remind)($text) : '', $changes], static fn (string $part): bool => $part !== ''));
+        $meta = $reminder !== '' ? ['reminder' => $reminder] : [];
         if (!$inheritImages) { $meta['inherit_images'] = false; }
         return new Message('user', $text, meta: $meta, images: $images);
     }
@@ -468,6 +514,9 @@ final readonly class Agent
         return $this->leased($sessionId, function () use ($sessionId, $cancellation): ?Compaction {
             $context = Context::build($this->sessions->recent($sessionId));
             $entry = $this->compactEntries($sessionId, $context, $this->compactor?->tokens($context, '', $this->tools->definitions()) ?? 0, $cancellation);
+            if ($entry !== null) {
+                $this->prompts?->forgetPrompt($sessionId); // the next message is led by the prompt of its time
+            }
             $payload = $entry?->payload;
             return $payload instanceof Compaction ? $payload : null;
         });

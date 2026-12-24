@@ -21,15 +21,18 @@ use Bia\Config\Config;
 use Bia\Contracts\ExecutionStore;
 use Bia\Contracts\Renderer;
 use Bia\Contracts\SessionLeases;
+use Bia\Contracts\SystemPrompts;
 use Bia\Mcp\AuthStore;
 use Bia\Mcp\Manager;
 use Bia\Mcp\Server;
 use Bia\Mcp\Trust;
 use Bia\Contracts\Model;
+use Bia\Model\AnthropicModel;
 use Bia\Model\Fallback;
 use Bia\Model\Lenient;
 use Bia\Model\Metered;
 use Bia\Model\ModelCatalog;
+use Bia\Model\ModelFacts;
 use Bia\Model\OpenAiCompatibleModel;
 use Bia\Plugin\Installer;
 use Bia\Plugin\Observed;
@@ -81,7 +84,7 @@ use Crab\HttpClient\Client;
  */
 final class Application
 {
-    public const VERSION = '0.1.19';
+    public const VERSION = '0.1.20';
 
     /**
      * @param list<string> $arguments
@@ -182,7 +185,7 @@ final class Application
 
             Options:
               --model NAME       Select the model
-              --base-url URL     Select an OpenAI-compatible API base URL
+              --base-url URL     Select an API base URL
               --api-key KEY      Supply the API key for this invocation
               --effort LEVEL     Reasoning effort: none, minimal, low, medium, high, xhigh, max
               --resume ID        Continue an existing session
@@ -768,6 +771,7 @@ final class Application
                 update: self::updates($config),
                 plugins: $plugins,
                 shells: $shells,
+                window: static fn (Config $config): int => self::window($config, $http),
                 reload: static function (Config $current) use ($overrides, $setup, $plugins): array {
                     // Read again as at the start, on the model and effort chosen since.
                     $config = Config::load(overrides: $overrides);
@@ -1085,6 +1089,7 @@ final class Application
             ($at = $config->get('compaction.at_tokens')) === null ? null : (int) $at,
             ($idle = $config->get('compaction.idle_seconds')) === null ? null : (int) $idle,
             (int) $config->get('compaction.idle_tokens', 64_000),
+            window: static fn (): int => self::window($config, $http),
         );
         return new Agent(
             $model,
@@ -1107,13 +1112,14 @@ final class Application
             title: $store instanceof SqliteStore ? new Title(self::routedModel($config, $http, static function (): void {}, $record), $modelName, $light) : null,
             // One Bia at a time on a session: a terminal and a gateway may share them.
             leases: $store instanceof SessionLeases ? $store : null,
+            prompts: $store instanceof SystemPrompts ? $store : null,
         );
     }
 
     /** Independent routing and option handling, with the caller's choice of notices. */
     private static function routedModel(Config $config, Client $http, \Closure $notice, ?\Closure $record): Model
     {
-        $metered = static fn (Config $config): Model => self::model($config, $http, $record);
+        $metered = static fn (Config $config): Model => self::model($config, $http, $record, $notice);
         $model = $metered($config);
         $fallbacks = self::fallbacks($config, $metered);
         if ($fallbacks !== []) {
@@ -1127,9 +1133,20 @@ final class Application
         return new Lenient($model, $notice);
     }
 
-    private static function model(Config $config, Client $http, ?\Closure $record = null): Model
+    private static function model(Config $config, Client $http, ?\Closure $record = null, ?\Closure $notice = null): Model
     {
-        $model = new OpenAiCompatibleModel(
+        $model = $config->get('model.wire_api') === 'messages' ? new AnthropicModel(
+            $http,
+            (string) $config->get('model.base_url'),
+            (string) $config->get('model.api_key'),
+            (string) $config->get('model.name'),
+            (string) $config->get('model.endpoint', 'messages'),
+            (float) $config->get('model.timeout'),
+            (float) $config->get('model.idle_timeout'),
+            $config->get('model.web_search') === true,
+            self::facts($config, $http),
+            $notice,
+        ) : new OpenAiCompatibleModel(
             $http,
             (string) $config->get('model.base_url'),
             (string) $config->get('model.api_key'),
@@ -1141,6 +1158,26 @@ final class Application
             webSearch: $config->get('model.web_search') === true,
         );
         return $record === null ? $model : new Metered($model, $config->modelLabel(), $record);
+    }
+
+    /** What servers said of their models, one for the process: what one agent learns, the next knows. */
+    private static function facts(Config $config, Client $http): ModelFacts
+    {
+        static $facts = [];
+        return $facts[$file = $config->cachePath() . '/models.json'] ??= new ModelFacts($http, $file);
+    }
+
+    /**
+     * The tokens the configured model takes in: the configuration's, or fewer
+     * where its server has said so.
+     */
+    private static function window(Config $config, Client $http): int
+    {
+        $window = (int) $config->get('model.context_window');
+        $said = $config->get('model.wire_api') === 'messages'
+            ? self::facts($config, $http)->of((string) $config->get('model.base_url'), (string) $config->get('model.name'))['window'] ?? $window
+            : $window;
+        return min($window, $said);
     }
 
     /**

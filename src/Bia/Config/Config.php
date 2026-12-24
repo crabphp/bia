@@ -146,9 +146,7 @@ final readonly class Config
             }
             $wireApi = (string) ($model['wire_api'] ?? 'chat');
             $endpoint = (string) ($model['endpoint'] ?? 'chat/completions');
-            if ($wireApi === 'responses' && rtrim($endpoint, '/') === 'chat/completions') {
-                $endpoint = 'responses';
-            }
+            $endpoint = self::endpoint($wireApi, $endpoint);
             $providers[$name] = [
                 'base_url' => (string) $model['base_url'],
                 'endpoint' => $endpoint,
@@ -232,8 +230,9 @@ final readonly class Config
                     'context_window' => 1_050_000,
                 ],
                 'anthropic' => [
-                    // Anthropic's OpenAI-compatible endpoint.
+                    // Anthropic's own Messages API, which caches the prompt and takes an effort.
                     'base_url' => 'https://api.anthropic.com/v1',
+                    'wire_api' => 'messages',
                     'context_window' => 1_000_000,
                 ],
                 'cliproxyapi' => [
@@ -367,13 +366,14 @@ final readonly class Config
                 |
                 | A provider is a model server you set up once. Pick any of its models
                 | by naming it provider/model in model.name, BIA_MODEL or --model, such
-                | as anthropic/claude-sonnet-4-5. These three are built in; change one,
+                | as anthropic/claude-sonnet-5-6. These three are built in; change one,
                 | or add your own under a new name.
                 |
                 | A provider takes any model setting below. Give its key as api_key,
                 | pasted in or read with env(), e.g. 'api_key' => env('MY_KEY').
                 | Without one, Bia reads <NAME>_API_KEY, e.g. CLIPROXYAPI_API_KEY.
-                | Set wire_api and endpoint to 'responses' for a Responses API provider.
+                | Set wire_api to 'responses' for a Responses API provider, or to
+                | 'messages' for one that speaks Anthropic's Messages API.
                 |
                 | Only a model that differs from its provider needs an entry under
                 | "models", e.g. 'models' => ['gemini-2.5-pro' => ['context_window' => 1000000]].
@@ -387,6 +387,7 @@ final readonly class Config
                 //     ],
                 //     'anthropic' => [
                 //         'base_url' => 'https://api.anthropic.com/v1',
+                //         'wire_api' => 'messages',
                 //         'context_window' => 1000000,
                 //     ],
                 //     'cliproxyapi' => [
@@ -423,7 +424,7 @@ final readonly class Config
                 //     'api_key' => null,
                 //     'provider' => 'openai-compatible',
                 //     'endpoint' => 'chat/completions',
-                //     'wire_api' => 'chat', // or 'responses'
+                //     'wire_api' => 'chat', // or 'responses', or 'messages'
                 //     'timeout' => 3600.0,
                 //     'idle_timeout' => 120.0,
                 //     'context_window' => 128000,
@@ -439,7 +440,7 @@ final readonly class Config
                 | is rate limited, down or refuses its key. The request goes to the
                 | next at once; a failed model rests for the cooldown, then is asked
                 | first again. A model without a key is left out. For example:
-                | 'models' => ['anthropic/claude-sonnet-4-5', 'openai/gpt-5'].
+                | 'models' => ['anthropic/claude-sonnet-5-6', 'openai/gpt-5'].
                 |
                 */
 
@@ -740,10 +741,7 @@ final readonly class Config
             $provider = $values['model']['provider'];
         }
         if ($provider === null) {
-            if (($values['model']['wire_api'] ?? 'chat') === 'responses'
-                && rtrim((string) ($values['model']['endpoint'] ?? 'chat/completions'), '/') === 'chat/completions') {
-                $values['model']['endpoint'] = 'responses';
-            }
+            $values['model']['endpoint'] = self::endpoint((string) ($values['model']['wire_api'] ?? 'chat'), (string) ($values['model']['endpoint'] ?? 'chat/completions'));
             return $values;
         }
         $settings = $providers[$provider];
@@ -760,13 +758,18 @@ final readonly class Config
         }
         unset($settings['models'], $settings['name'], $model['name']);
         $values['model'] = self::merge(self::merge(self::merge($values['model'], $settings), $model), $explicit);
-        if (($values['model']['wire_api'] ?? 'chat') === 'responses'
-            && rtrim((string) ($values['model']['endpoint'] ?? 'chat/completions'), '/') === 'chat/completions') {
-            $values['model']['endpoint'] = 'responses';
-        }
+        $values['model']['endpoint'] = self::endpoint((string) ($values['model']['wire_api'] ?? 'chat'), (string) ($values['model']['endpoint'] ?? 'chat/completions'));
         $values['model']['provider'] = $provider;
         $values['model']['name'] = $name;
         return $values;
+    }
+
+    /**
+     * The path a wire format is asked at, unless another was given.
+     */
+    private static function endpoint(string $wireApi, string $endpoint): string
+    {
+        return $wireApi !== 'chat' && rtrim($endpoint, '/') === 'chat/completions' ? $wireApi : $endpoint;
     }
 
     /**
@@ -806,8 +809,8 @@ final readonly class Config
         if (isset($model['endpoint']) && (!is_string($model['endpoint']) || $model['endpoint'] === '')) {
             throw new \InvalidArgumentException('model.endpoint must be a non-empty string.');
         }
-        if (isset($model['wire_api']) && (!is_string($model['wire_api']) || !in_array($model['wire_api'], ['chat', 'responses'], true))) {
-            throw new \InvalidArgumentException('model.wire_api must be chat or responses.');
+        if (isset($model['wire_api']) && (!is_string($model['wire_api']) || !in_array($model['wire_api'], ['chat', 'responses', 'messages'], true))) {
+            throw new \InvalidArgumentException('model.wire_api must be chat, responses, or messages.');
         }
         if (isset($model['web_search']) && !is_bool($model['web_search'])) {
             throw new \InvalidArgumentException('model.web_search must be true or false.');

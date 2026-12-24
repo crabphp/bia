@@ -23,7 +23,7 @@ final class Setup
      */
     private const PROVIDERS = [
         'openai' => ['label' => 'OpenAI', 'model' => 'gpt-5', 'keys' => 'https://platform.openai.com/api-keys'],
-        'anthropic' => ['label' => 'Anthropic', 'model' => 'claude-sonnet-4-5', 'keys' => 'https://console.anthropic.com/settings/keys'],
+        'anthropic' => ['label' => 'Anthropic', 'model' => 'claude-sonnet-5-6', 'keys' => 'https://console.anthropic.com/settings/keys'],
         'openrouter' => ['label' => 'OpenRouter', 'model' => 'openai/gpt-5', 'keys' => 'https://openrouter.ai/keys', 'base_url' => 'https://openrouter.ai/api/v1'],
         'custom' => ['label' => 'Another OpenAI-compatible server', 'model' => '', 'keys' => '', 'base_url' => ''],
     ];

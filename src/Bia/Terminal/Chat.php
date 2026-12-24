@@ -143,6 +143,8 @@ final class Chat
     private ?string $recapTimer = null;
     /** A recap written while the user is away; whatever they do stops it. */
     private ?Cancellation $recapping = null;
+    /** Whether the MCP servers were given a moment to bring their tools, before the first request. */
+    private bool $serversReady = false;
     /** Bumped as the conversation moves: a recap written before is out of date. */
     private int $revision = 0;
     /** The revision a failed recap was tried again at, to try it only once. */
@@ -183,6 +185,8 @@ final class Chat
         private readonly ?\Closure $update = null,
         private readonly ?\Bia\Plugin\Plugins $plugins = null,
         private readonly ?Shells $shells = null,
+        /** @var (\Closure(Config): int)|null The tokens the model takes in, as known by now; the config's when not given. */
+        private readonly ?\Closure $window = null,
     ) {
         if ((string) $this->config->get('model.api_key', '') !== '') {
             $this->agent ??= ($this->makeAgent)($this->config);
@@ -200,7 +204,7 @@ final class Chat
                 $this->spinner?->label($label);
             },
             function (array $usage): void {
-                $total = $usage['total'] ?? null;
+                $total = $usage['context'] ?? $usage['total'] ?? null;
                 $this->contextTokens = is_int($total) && $total > 0 ? $total : (int) ($usage['input'] ?? 0) + (int) ($usage['output'] ?? 0);
                 $this->stats->usage($usage);
             },
@@ -483,6 +487,7 @@ final class Chat
         $this->system = $built['system'];
         $this->memory = $built['memory'] ?? null;
         $this->mcp = $built['mcp'];
+        $this->serversReady = false;
         $this->contextTokens = null;
         $this->note('Reloaded · ' . $this->modelShown());
         // The old servers end, all at once, then the new ones start, in the background as at the start.
@@ -1037,6 +1042,10 @@ final class Chat
         $this->echo($text, $remote);
         $images = $remote ? [] : $this->imagesIn($text);
         $this->work('Thinking', function (Cancellation $cancellation) use ($sessionId, $text, $images, $remote): void {
+            if (!$this->serversReady) {
+                $this->serversReady = true;
+                ($this->mcp['manager'] ?? null)?->ready(min(5.0, (float) $this->config->get('mcp.startup_timeout', 5.0)), $cancellation);
+            }
             $this->plugins?->emit('turn.start', ['text' => $text]);
             $result = $this->agent?->run($sessionId, $text, $this->system, $cancellation, $this->steer(...), $images, inheritImages: !$remote, steered: $this->handOver(...));
             $this->away->turnDone();
@@ -1526,7 +1535,7 @@ final class Chat
                 }
                 $usage = $payload->meta['usage'] ?? null;
                 if (is_array($usage)) {
-                    $total = (int) ($usage['total'] ?? 0);
+                    $total = (int) ($usage['context'] ?? $usage['total'] ?? 0);
                     $this->contextTokens = $total > 0 ? $total : (int) ($usage['input'] ?? 0) + (int) ($usage['output'] ?? 0);
                 }
             }
@@ -2466,7 +2475,7 @@ final class Chat
         $effort = $this->config->effort();
         $right = $this->modelShown();
         $short = $this->guest ? 'Remote session' : (string) $this->config->get('model.name') . ($effort !== null ? " · {$effort}" : '');
-        $window = (int) $this->config->get('model.context_window');
+        $window = $this->window !== null ? ($this->window)($this->config) : (int) $this->config->get('model.context_window');
         if ($this->contextTokens !== null && $window > 0) {
             $percent = (int) round($this->contextTokens * 100 / $window) . '%';
             $right .= ' · ' . self::thousands($this->contextTokens) . '/' . self::thousands($window) . " ({$percent})";

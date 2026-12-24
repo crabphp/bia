@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.20 (2026-12-24)
+
+- Claude is asked through Anthropic's own Messages API, not its
+  OpenAI-compatible endpoint. The prompt is cached, which costs a tenth or
+  less of sending it again; `/effort` works; Claude's thinking goes back to it
+  between steps; a request it declines says why, or is answered by another
+  Claude model. `'wire_api' => 'messages'` does the same for a proxy that
+  speaks that API, and `'wire_api' => 'chat'` goes back.
+- `web_search` works with Anthropic too.
+- A model's own limits are asked of Anthropic: Haiku 4.5 takes 200,000 tokens,
+  where Bia assumed a million.
+- A session goes on under the system prompt it was begun with, and the model is
+  told what changed since: a session resumed, or `/reload`, no longer makes the
+  provider read the whole conversation again. This is for every provider.
+- A conversation's first request waits up to five seconds for MCP servers still
+  starting, so their tools do not come in the middle of it.
+- `bia setup` offers `claude-sonnet-5-6` for Anthropic: the model it offered
+  was retired in November.
+- `/model` lists all of Anthropic's models, not the first twenty.
+
 ## 0.1.19 (2026-12-24)
 
 - A command that prints a lot no longer ends a shared session: a guest is

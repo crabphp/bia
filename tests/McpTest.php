@@ -236,6 +236,29 @@ final class McpTest extends TestCase
         self::assertStringContainsString('missing API key', $status['error'], 'What it said on standard error says why.');
     }
 
+    public function testTheWaitForServersEndsWithItsTimeAndWithTheTurn(): void
+    {
+        $manager = new Manager(new ProcessRunner(), new Client(), sys_get_temp_dir(), 'test', timeout: 2.0, startup: 30.0);
+        $manager->add(new Server('slow', 'stdio', '/bin/sh', ['-c', 'exec sleep 20']));
+        $manager->start();
+        $from = microtime(true);
+        $manager->ready(0.3);
+        self::assertEqualsWithDelta(0.3, microtime(true) - $from, 0.25, 'No longer than it was given.');
+        self::assertSame('connecting', $manager->status()[0]['status']);
+
+        $cancellation = new Cancellation();
+        EventLoop::current()->delay(0.1, static fn () => $cancellation->cancel());
+        $from = microtime(true);
+        try {
+            $manager->ready(10.0, $cancellation);
+            self::fail('A turn stopped while it waits must stop.');
+        } catch (CancelledException) {
+            self::assertLessThan(2.0, microtime(true) - $from);
+        } finally {
+            $manager->close();
+        }
+    }
+
     public function testARemoteServerIsLoggedInToWithOAuth(): void
     {
         $dir = sys_get_temp_dir() . '/bia-oauth-' . bin2hex(random_bytes(4));

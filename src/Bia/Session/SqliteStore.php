@@ -11,6 +11,7 @@ use Bia\Contracts\Entry;
 use Bia\Contracts\Message;
 use Bia\Contracts\SessionLeases;
 use Bia\Contracts\SessionStore;
+use Bia\Contracts\SystemPrompts;
 use Bia\Contracts\ToolCall;
 use Bia\Contracts\ToolExecution;
 use Bia\Contracts\ToolResult;
@@ -20,7 +21,7 @@ use Bia\Contracts\ToolResult;
  * pointing at its parent, and a head per session. It opens and migrates
  * lazily, so commands such as `bia --help` never touch the database.
  */
-final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
+final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases, SystemPrompts
 {
     /** Executions an earlier Bia kept after recording them, removed with each one recorded now. */
     private const RECORDED_AT_ONCE = 50;
@@ -239,6 +240,28 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
             json_encode(['summary' => $recap['summary'], 'next' => $recap['next']], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE),
             $sessionId,
         ]);
+    }
+
+    public function prompt(string $sessionId): ?array
+    {
+        $statement = $this->open()->prepare('SELECT system, told FROM sessions WHERE id = ?');
+        $statement->execute([$sessionId]);
+        $row = $statement->fetch();
+        if (!is_array($row) || !is_string($row['system'])) {
+            return null;
+        }
+        return ['sent' => $row['system'], 'told' => is_string($row['told']) ? $row['told'] : $row['system']];
+    }
+
+    public function savePrompt(string $sessionId, string $sent, string $told): void
+    {
+        // The same text is kept once.
+        $this->open()->prepare('UPDATE sessions SET system = ?, told = ? WHERE id = ?')->execute([$sent, $told === $sent ? null : $told, $sessionId]);
+    }
+
+    public function forgetPrompt(string $sessionId): void
+    {
+        $this->open()->prepare('UPDATE sessions SET system = NULL, told = NULL WHERE id = ?')->execute([$sessionId]);
     }
 
     /** The generated name, or null until the conversation has a topic. */
@@ -510,6 +533,7 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
         $this->migrateExecutions($pdo);
         $this->migrateTitle($pdo);
         $this->migrateLeases($pdo);
+        $this->migratePrompt($pdo);
         return $this->pdo = $pdo;
     }
 
@@ -610,6 +634,26 @@ final class SqliteStore implements SessionStore, ExecutionStore, SessionLeases
             if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 7) {
                 $pdo->exec('CREATE TABLE IF NOT EXISTS session_leases (session_id TEXT PRIMARY KEY, pid INTEGER NOT NULL, at INTEGER NOT NULL)');
                 $pdo->exec('PRAGMA user_version = 7');
+            }
+            $pdo->exec('COMMIT');
+        } catch (\Throwable $error) {
+            $pdo->exec('ROLLBACK');
+            throw $error;
+        }
+    }
+
+    /** Version 8: the system prompt a session was begun with, and the one its model was last told of. */
+    private function migratePrompt(\PDO $pdo): void
+    {
+        if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() >= 8) {
+            return;
+        }
+        $pdo->exec('BEGIN IMMEDIATE');
+        try {
+            if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 8) {
+                $pdo->exec('ALTER TABLE sessions ADD COLUMN system TEXT');
+                $pdo->exec('ALTER TABLE sessions ADD COLUMN told TEXT');
+                $pdo->exec('PRAGMA user_version = 8');
             }
             $pdo->exec('COMMIT');
         } catch (\Throwable $error) {

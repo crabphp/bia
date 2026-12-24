@@ -39,6 +39,7 @@ final readonly class Compactor
      * @param int|null $atTokens Compact past this many tokens too, before the window.
      * @param int|null $idleSeconds After this long without a reply the prompt cache is gone: compact over $idleTokens.
      * @param (\Closure(): float)|null $clock
+     * @param (\Closure(): int)|null $window The window as it is known by now, where the provider says it only once asked.
      */
     public function __construct(
         private Model $model,
@@ -51,6 +52,7 @@ final readonly class Compactor
         private ?int $idleSeconds = null,
         private int $idleTokens = 64_000,
         private ?\Closure $clock = null,
+        private ?\Closure $window = null,
     ) {
         if ($this->contextWindow <= $this->reserveTokens || $this->keepTokens < 1) {
             throw new \InvalidArgumentException('Compaction needs a context window larger than its reserve, and something to keep.');
@@ -77,7 +79,8 @@ final readonly class Compactor
         for ($index = count($context->items) - 1; $index >= $context->sinceCompaction; $index--) {
             $message = $context->items[$index][1];
             if ($message->role === 'assistant' && isset($message->meta['usage']['input'])) {
-                $measured = (int) $message->meta['usage']['input'] + (int) ($message->meta['usage']['output'] ?? 0) + $after;
+                $usage = $message->meta['usage'];
+                $measured = (int) ($usage['context'] ?? $usage['input'] + ($usage['output'] ?? 0)) + $after;
                 break;
             }
             $after += self::size($message);
@@ -93,7 +96,7 @@ final readonly class Compactor
      */
     public function needed(int $tokens, float $idle = 0.0): bool
     {
-        return $tokens > min($this->contextWindow - $this->reserveTokens, $this->atTokens ?? PHP_INT_MAX)
+        return $tokens > $this->limit()
             || ($this->idleSeconds !== null && $idle >= $this->idleSeconds && $tokens > $this->idleTokens);
     }
 
@@ -106,7 +109,7 @@ final readonly class Compactor
      */
     public function prunable(Context $context, int $tokens, float $idle = 0.0): ?array
     {
-        $limit = min($this->contextWindow - $this->reserveTokens, $this->atTokens ?? PHP_INT_MAX);
+        $limit = $this->limit();
         if ($this->idleSeconds !== null && $idle >= $this->idleSeconds) {
             $limit = min($limit, $this->idleTokens);
         }
@@ -124,6 +127,19 @@ final readonly class Compactor
             $tokens -= self::size($message) - self::size(Context::prune($message, null));
         }
         return $picked !== [] && $tokens <= $target ? [$picked, $tokens] : null;
+    }
+
+    /** The tokens a request may take before it is made shorter. */
+    private function limit(): int
+    {
+        return min($this->room(), $this->atTokens ?? PHP_INT_MAX);
+    }
+
+    /** The window, less what is kept for the reply. */
+    private function room(): int
+    {
+        $window = $this->window !== null ? ($this->window)() : $this->contextWindow;
+        return max(1024, min($window, $this->contextWindow) - $this->reserveTokens);
     }
 
     /**
@@ -155,7 +171,7 @@ final readonly class Compactor
             return null;
         }
         $older = array_slice($context->items, 0, $cut);
-        $transcript = self::transcript(array_map(static fn (array $item): Message => $item[1], $older), ($this->contextWindow - $this->reserveTokens) * 3);
+        $transcript = self::transcript(array_map(static fn (array $item): Message => $item[1], $older), $this->room() * 3);
         $request = new ModelRequest($this->modelName, [
             Message::system('You summarize a coding session between a user and a coding agent, for the agent to continue from.'),
             Message::user("<conversation>\n{$transcript}\n</conversation>\n\n" . self::INSTRUCTIONS),

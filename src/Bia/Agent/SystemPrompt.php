@@ -48,6 +48,47 @@ final class SystemPrompt
     }
 
     /**
+     * What a model told one system prompt is to know of another, for a
+     * conversation that goes on under the first: each part that is new or
+     * reads differently, whole, and the names of those gone. A part is a
+     * heading and what is under it.
+     */
+    public static function changes(string $told, string $now): string
+    {
+        [$before, $after] = [self::parts($told), self::parts($now)];
+        $new = array_values(array_diff($after, $before));
+        $heading = static fn (string $part): string => (string) strtok($part, "\n");
+        $gone = array_diff(array_map($heading, array_diff($before, $after)), array_map($heading, $after));
+        if ($new === [] && $gone === []) {
+            return '';
+        }
+        $text = '[Bia: what you were told as this conversation began has changed since.'
+            . ($gone !== [] ? ' No longer there: ' . implode(', ', array_unique($gone)) . '.' : '')
+            . ($new !== [] ? " These parts now read as follows, in place of what they said:]\n\n" . implode("\n\n", $new) : ']');
+        return $text;
+    }
+
+    /**
+     * A prompt cut at its first-level headings, those inside a code block aside.
+     *
+     * @return list<string>
+     */
+    private static function parts(string $prompt): array
+    {
+        $parts = [''];
+        $fenced = false;
+        foreach (explode("\n", $prompt) as $line) {
+            if (preg_match('/^\s*(```|~~~)/', $line) === 1) {
+                $fenced = !$fenced;
+            } elseif (!$fenced && str_starts_with($line, '# ')) {
+                $parts[] = '';
+            }
+            $parts[array_key_last($parts)] .= $line . "\n";
+        }
+        return array_values(array_filter(array_map(trim(...), $parts), static fn (string $part): bool => $part !== ''));
+    }
+
+    /**
      * @return list<string> The instruction files that apply, in the order they are read.
      */
     public static function files(string $workspace, ?string $globalDirectory = null): array

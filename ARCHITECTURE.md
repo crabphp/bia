@@ -17,6 +17,15 @@ deltas, tool calls, usage, completion, and failure events. OpenAI Responses,
 Anthropic Messages, Gemini, OpenAI-compatible servers, and tdaproxy are
 adapters, not concepts in the agent loop.
 
+`Model\AnthropicModel` speaks the Messages API. A reply's blocks are kept with
+its message as the JSON they came as (`meta.replay`) and sent back to the server
+they came from, thinking included; any other is sent the words and the calls. A
+thinking block counts only while all before it is unchanged, which pruning,
+compaction and tools that come and go do not leave it: each request asks for
+those that no longer hold to be left out, where the newest models would refuse
+it. `Model\ModelFacts` keeps what a server says of a model, and what the model
+was found to refuse.
+
 `Model\Fallback` is a model too: the chosen one, then the configured
 fallbacks. A provider failing before any answer has arrived (a limit, an
 outage, a key refused) rests for a cooldown while the request goes to the
@@ -229,6 +238,12 @@ model gets its first and last lines and the full output is saved under the
 cache directory, where `read_file` may read it.
 
 ## Prompt
+
+A session keeps the system prompt it was begun with (`Contracts\SystemPrompts`)
+and goes on under it: it leads every request, so a new one, with today's date or
+a memory more, would have the provider read the whole conversation again. What
+changed since is told once, beside the user's next message; after a compaction
+the prompt of now leads.
 
 `Agent\SystemPrompt` builds the system prompt per run: the configured
 identity, tool guidance, the environment, and the `AGENTS.md` / `CLAUDE.md`

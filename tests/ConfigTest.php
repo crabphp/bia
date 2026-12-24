@@ -370,6 +370,22 @@ final class ConfigTest extends TestCase
         Config::load($this->directory());
     }
 
+    public function testAnthropicIsAskedInItsOwnFormat(): void
+    {
+        $config = Config::load($this->directory(), ['model' => ['name' => 'anthropic/claude-opus-5-6', 'api_key' => 'k']]);
+        self::assertSame(['messages', 'messages'], [$config->get('model.wire_api'), $config->get('model.endpoint')]);
+        self::assertSame(['messages', 'messages'], [$config->providers()['anthropic']['wire_api'], $config->providers()['anthropic']['endpoint']]);
+        self::assertSame(['chat', 'chat/completions'], [$config->withModel('openai/gpt-5')->get('model.wire_api'), $config->withModel('openai/gpt-5')->get('model.endpoint')], 'Another provider keeps its own.');
+
+        $this->global("<?php return ['providers' => ['anthropic' => ['wire_api' => 'chat'], 'proxy' => ['base_url' => 'https://proxy.example/v1', 'wire_api' => 'messages']]];");
+        try {
+            self::assertSame(['chat', 'chat/completions'], [Config::load($this->directory(), ['model' => ['name' => 'anthropic/x']])->get('model.wire_api'), Config::load($this->directory(), ['model' => ['name' => 'anthropic/x']])->get('model.endpoint')], 'The endpoint of before is a setting away.');
+            self::assertSame('messages', Config::load($this->directory(), ['model' => ['name' => 'proxy/claude']])->get('model.endpoint'));
+        } finally {
+            putenv('BIA_HOME');
+        }
+    }
+
     public function testAnthropicOpenAiAndCliProxyApiAreBuiltIn(): void
     {
         putenv('BIA_HOME=' . $this->directory() . '/bia');

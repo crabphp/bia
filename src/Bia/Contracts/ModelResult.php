@@ -10,7 +10,7 @@ namespace Bia\Contracts;
 final readonly class ModelResult
 {
     /**
-     * @param array{input?: int, output?: int, cache_read?: int, total?: int} $usage Tokens, normalized.
+     * @param array{input?: int, output?: int, cache_read?: int, cache_write?: int, total?: int, context?: int} $usage Tokens, normalized; `context` where the conversation holds fewer than `total` says.
      * @param list<ToolCall> $toolCalls
      * @param array<string, mixed> $raw
      * @param string $model The model that answered, when another than the one asked for did.
