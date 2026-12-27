@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.21 (2026-12-27)
+
+- `/mcp disable <server>` disconnects a server and keeps it disabled across
+  restarts. `/mcp enable <server>` connects it again. `/mcp` lists disabled
+  servers alongside the ones in use.
+- `/mcp remove <server>` shows the configuration file and asks before deleting
+  the entry. Changes take effect immediately in the current conversation.
+- Restarting or enabling one MCP server no longer retries other failed servers.
+
 ## 0.1.20 (2026-12-24)
 
 - Claude is asked through Anthropic's own Messages API, not its

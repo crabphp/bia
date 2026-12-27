@@ -244,7 +244,7 @@ final class Chat
             ->add('inspect', 'What the last request sent and got', $this->inspect(...))
             ->add('memory', 'What Bia keeps between sessions', $this->showMemory(...))
             ->add('usage', 'Tokens and speed by day, model and provider', $this->usage(...), '[day|models|providers]')
-            ->add('mcp', 'MCP servers and their tools', $this->showMcp(...), '[login|logout|restart <server>]')
+            ->add('mcp', 'List servers, login, logout, restart, disable, enable or remove', $this->showMcp(...), '[action <server>]')
             ->add('plugins', 'Plugins installed', $this->showPlugins(...))
             ->add('shells', 'Background shells, or stop them', $this->showShells(...), '[stop [number]]')
             ->add('render', 'How answers appear', $this->render(...), '[normal|smooth|power]')
@@ -348,22 +348,22 @@ final class Chat
      * Asks a yes/no question in the live region, from inside a turn, for a
      * tool whose permission is "ask".
      */
-    public function confirm(string $question): bool
+    public function confirm(string $question, bool $defaultYes = true): bool
     {
         $cancellation = $this->turn ?? $this->pluginRun;
-        return $this->asking->run(fn (): bool => $this->askConfirm($question, $cancellation), $cancellation);
+        return $this->asking->run(fn (): bool => $this->askConfirm($question, $cancellation, $defaultYes), $cancellation);
     }
 
-    private function askConfirm(string $question, ?Cancellation $cancellation): bool
+    private function askConfirm(string $question, ?Cancellation $cancellation, bool $defaultYes): bool
     {
         try {
-            $answer = Async::await(EventLoop::current(), function (\Closure $resume) use ($question): void {
+            $answer = Async::await(EventLoop::current(), function (\Closure $resume) use ($question, $defaultYes): void {
                 $this->confirming = $resume;
                 $this->usageBy = null; // a question waits for an answer: it takes the panel's place
                 $this->openMenu('confirm', $question, new SelectList([
                     ['value' => 'yes', 'label' => 'Yes'],
                     ['value' => 'no', 'label' => 'No'],
-                ], filters: false));
+                ], selected: $defaultYes ? 'yes' : 'no', filters: false));
                 $this->draw();
                 $this->report('blocked', 'permission');
             }, $cancellation);
@@ -2066,12 +2066,42 @@ final class Chat
     /**
      * `/mcp` shows each server; `/mcp login <server>` and `/mcp logout <server>`
      * log in to a remote one, or forget its login; `/mcp restart <server>`
-     * stops one and connects it afresh.
+     * stops one and connects it afresh. Disable, enable and remove update
+     * the file the server came from and take effect in this session.
      */
     private function showMcp(string $arguments): void
     {
         $manager = $this->mcp['manager'] ?? null;
         [$action, $name] = array_pad(preg_split('/\s+/', trim($arguments), 2) ?: [], 2, '');
+        if (in_array($action, ['disable', 'enable', 'remove'], true)) {
+            if ($name === '') {
+                $this->say("Usage: /mcp {$action} <server>");
+                return;
+            }
+            if ($manager === null) {
+                $this->say("No MCP server {$name}");
+                return;
+            }
+            Task::spawn(EventLoop::current(), function () use ($manager, $action, $name): void {
+                try {
+                    $file = $manager->source($name);
+                    if ($action === 'remove' && !$this->confirm("Remove {$name} from {$file->path}?", defaultYes: false)) {
+                        return;
+                    }
+                    if ($action === 'enable' && $file->project && !$this->confirm("Start {$name}? It may run a program from .mcp.json.", defaultYes: false)) {
+                        return;
+                    }
+                    $manager->change($name, $action);
+                    $this->note("mcp {$name} {$action}d");
+                } catch (CancelledException) {
+                    // The turn ended while the question was open.
+                } catch (\Throwable $error) {
+                    $this->note($error->getMessage());
+                }
+                $this->draw();
+            });
+            return;
+        }
         if ($action === 'restart') {
             if ($manager === null || $name === '') {
                 $this->say('Usage: /mcp restart <server>');
@@ -2081,8 +2111,8 @@ final class Chat
                 try {
                     $manager->restart($name);
                     $manager->ready((float) $this->config->get('mcp.startup_timeout'));
-                    $server = array_column($manager->status(), null, 'name')[$name];
-                    if ($server['status'] === 'connected') {
+                    $server = array_column($manager->status(), null, 'name')[$name] ?? null;
+                    if (($server['status'] ?? null) === 'connected') {
                         $this->note("mcp {$name} restarted · {$server['tools']} " . ($server['tools'] === 1 ? 'tool' : 'tools'));
                     }
                 } catch (\Throwable $error) {
@@ -2133,6 +2163,7 @@ final class Chat
             $this->region->print(match ($server['status']) {
                 'connected' => Style::ok('●') . " {$name}  " . Style::dim($server['tools'] . ($server['tools'] === 1 ? ' tool' : ' tools')),
                 'failed' => Style::error('✗') . " {$name}  " . Style::dim(Style::truncate($server['error'], 100)),
+                'disabled' => Style::dim("· {$name}  disabled · /mcp enable {$server['name']}"),
                 'connecting' => Style::dim("… {$name}  " . ($server['error'] !== '' ? 'reconnecting · ' . Style::truncate($server['error'], 80) : 'connecting')),
                 'login' => Style::warn('○') . " {$name}  " . Style::dim("needs login · /mcp login {$server['name']}"),
                 default => Style::dim("· {$name}  off"),
@@ -2336,7 +2367,9 @@ final class Chat
         } elseif (in_array($this->menuKind, ['confirm', 'model', 'session', 'effort'], true)) {
             $lines[] = $rule;
             if ($this->menuKind === 'confirm') {
-                $lines[] = Style::warn(Style::truncate($this->menuTitle, $width));
+                foreach (Style::wrap($this->menuTitle, $width) as $part) {
+                    $lines[] = Style::warn($part);
+                }
                 array_push($lines, ...($this->menu?->render($width) ?? []));
             } else {
                 array_push($lines, ...($this->menu?->render($width, $this->menuTitle) ?? []));

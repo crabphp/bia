@@ -468,9 +468,23 @@ so a config written for one works in the other:
   `mcp.timeout` seconds (120); Esc cancels it on the server too.
 - A project's own `.mcp.json` starts programs from the repository: Bia asks
   once before starting its servers, and again if the file changes.
-- `/mcp` shows each server: connected and its tools, connecting, needing a
-  login, or failed and why.
+- `/mcp` lists the servers, their status and tool counts, and why a connection
+  failed. `/mcp restart <server>` retries just that server.
 - Every server Bia started stops with it.
+
+### Managing servers
+
+- `/mcp disable docs` disconnects `docs`, takes its tools away and saves
+  `"disabled": true`. Bia skips it on startup and on `/reload`.
+- `/mcp enable docs` clears that setting and connects again. Bia asks before
+  starting a project server.
+- `/mcp remove docs` shows the file and asks before deleting the entry.
+  Press Esc to cancel. To forget a saved OAuth login, log out before removal.
+
+These commands edit `~/.bia/mcp.json` or the project's `.mcp.json` and take
+effect immediately. If you edited the file elsewhere, run `/reload` first.
+For servers supplied by a plugin or `--mcp-config`, edit the source file
+directly.
 
 ### Logging in to remote servers
 

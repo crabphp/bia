@@ -46,6 +46,113 @@ final class McpTest extends TestCase
         self::assertSame(["old: the old SSE transport is not supported; use the server's HTTP endpoint", 'bad name!: not a server entry'], $loaded['errors']);
     }
 
+    public function testDisableEnableAndRemoveChangeOnlyTheChosenServer(): void
+    {
+        $file = $this->file(json_encode(['other' => new \stdClass(), 'mcpServers' => [
+            'fixture' => ['command' => PHP_BINARY, 'args' => [__DIR__ . '/Fixtures/mcp-server.php']],
+            'broken' => ['command' => '/bin/sh', 'args' => ['-c', 'exit 1'], 'env' => ['TOKEN' => '${SECRET}']],
+        ]]));
+        $loaded = Server::load($file, false, ['SECRET' => 'private'], editable: true);
+        $manager = new Manager(new ProcessRunner(), new Client(), sys_get_temp_dir(), 'test');
+        foreach ($loaded['servers'] as $server) {
+            $manager->add($server);
+        }
+        $failures = [];
+        $manager->start(static function (string $name, string $status) use (&$failures): void {
+            if ($status === 'failed') {
+                $failures[] = $name;
+            }
+        });
+        try {
+            $manager->ready(5);
+            self::assertCount(5, $manager->tools());
+            $manager->restart('fixture');
+            $manager->ready(5);
+            self::assertSame(['broken'], $failures, 'Restarting another server does not retry a failed one.');
+            $manager->change('fixture', 'disable');
+            self::assertSame([], $manager->tools());
+            self::assertSame('disabled', array_column($manager->status(), 'status', 'name')['fixture']);
+            $saved = json_decode(file_get_contents($file));
+            self::assertTrue($saved->mcpServers->fixture->disabled);
+            self::assertSame('${SECRET}', $saved->mcpServers->broken->env->TOKEN);
+            self::assertInstanceOf(\stdClass::class, $saved->other);
+            $manager->change('fixture', 'enable');
+            $manager->ready(5);
+            self::assertCount(5, $manager->tools());
+            self::assertSame(['broken'], $failures);
+            $manager->change('broken', 'remove');
+            self::assertSame(['fixture'], array_column($manager->status(), 'name'));
+            self::assertCount(5, $manager->tools());
+            $manager->change('fixture', 'remove');
+            self::assertSame([], $manager->tools());
+            self::assertSame([], $manager->status());
+            self::assertEquals(new \stdClass(), json_decode(file_get_contents($file))->mcpServers);
+        } finally {
+            $manager->close();
+            unlink($file);
+        }
+    }
+
+    public function testDisabledServersCanBeManagedAfterRestartAndDuringStartup(): void
+    {
+        $file = $this->file('{"mcpServers":{"slow":{"command":"/bin/sh","args":["-c","exec sleep 10"],"disabled":true}}}');
+        $loaded = Server::load($file, true, [], editable: true);
+        $manager = new Manager(new ProcessRunner(), new Client(), sys_get_temp_dir(), 'test', disabled: $loaded['disabled']);
+        $manager->start();
+        try {
+            self::assertTrue($manager->source('slow')->project);
+            self::assertSame('disabled', $manager->status()[0]['status']);
+            $manager->change('slow', 'enable');
+            $manager->ready(0.1);
+            self::assertSame('connecting', $manager->status()[0]['status']);
+            $manager->change('slow', 'disable');
+            self::assertSame('disabled', $manager->status()[0]['status']);
+            self::assertSame([], Server::load($file, true, [])['servers']);
+            $manager->change('slow', 'remove');
+            self::assertSame([], $manager->status());
+        } finally {
+            $manager->close();
+            unlink($file);
+        }
+    }
+
+    public function testInvalidDisabledServerIsLeftDisabled(): void
+    {
+        $json = '{"mcpServers":{"broken":{"disabled":true,"url":"invalid"}}}';
+        $file = $this->file($json);
+        $loaded = Server::load($file, false, [], editable: true);
+        $manager = new Manager(new ProcessRunner(), new Client(), sys_get_temp_dir(), 'test', disabled: $loaded['disabled']);
+        try {
+            $manager->change('broken', 'enable');
+            self::fail('An invalid configuration should not be enabled.');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('invalid server configuration', $error->getMessage());
+        }
+        self::assertSame('disabled', $manager->status()[0]['status']);
+        self::assertSame($json, file_get_contents($file));
+        unlink($file);
+    }
+
+    public function testChangesNeverOverwriteExternalEditsOrModifyPluginFiles(): void
+    {
+        $file = $this->file('{"mcpServers":{"one":{"command":"a"}}}');
+        $manager = new Manager(new ProcessRunner(), new Client(), sys_get_temp_dir(), 'test');
+        $manager->add(Server::load($file, false, [], editable: true)['servers'][0]);
+        $manager->add(new Server('plugin', 'stdio', 'b'));
+        file_put_contents($file, '{"changed":true}');
+        foreach (['one' => '/reload', 'plugin' => 'plugin', 'unknown' => 'No MCP server'] as $name => $message) {
+            try {
+                $manager->change($name, 'remove');
+                self::fail('The edit should have been refused.');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString($message, $error->getMessage());
+            }
+        }
+        self::assertSame('{"changed":true}', file_get_contents($file));
+        self::assertSame(['one', 'plugin'], array_column($manager->status(), 'name'));
+        unlink($file);
+    }
+
     public function testAServersToolsAreUsedAsBiasOwn(): void
     {
         $manager = new Manager(new ProcessRunner(), new Client(), sys_get_temp_dir(), 'test', timeout: 2.0, startup: 5.0);

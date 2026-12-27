@@ -46,6 +46,8 @@ final class Manager
         private readonly ?AuthStore $authStore = null,
         /** @var list<float> */
         private readonly array $retries = self::RETRIES,
+        /** @var array<string, ServerFile> */
+        private array $disabled = [],
     ) {}
 
     public function add(Server $server): void
@@ -61,8 +63,9 @@ final class Manager
     public function start(?\Closure $changed = null): void
     {
         $this->changed = $changed ?? $this->changed;
-        foreach ($this->servers as $name => $entry) {
-            if ($entry['status'] === 'off' || $entry['status'] === 'failed') {
+        foreach ($this->servers as $entry) {
+            if ($entry['status'] === 'off') {
+                $name = $entry['server']->name;
                 $this->servers[$name]['retries'] = 0;
                 $this->set($name, 'connecting');
                 Task::spawn(EventLoop::current(), fn () => $this->connect($name));
@@ -89,13 +92,54 @@ final class Manager
      */
     public function status(): array
     {
-        return array_values(array_map(static fn (array $entry): array => [
+        $status = array_map(static fn (array $entry): array => [
             'name' => $entry['server']->name,
             'status' => $entry['status'],
             'error' => $entry['error'],
             'tools' => count($entry['tools']),
             'project' => $entry['server']->project,
-        ], $this->servers));
+        ], $this->servers);
+        foreach ($this->disabled as $name => $file) {
+            $status[$name] ??= ['name' => (string) $name, 'status' => 'disabled', 'error' => '', 'tools' => 0, 'project' => $file->project];
+        }
+        return array_values($status);
+    }
+
+    /** Only the user's and project's own files may be edited. */
+    public function source(string $name): ServerFile
+    {
+        if (isset($this->servers[$name])) {
+            return $this->servers[$name]['server']->source
+                ?? throw new \RuntimeException("{$name} is managed by a plugin or --mcp-config");
+        }
+        return $this->disabled[$name] ?? throw new \RuntimeException("No MCP server {$name}");
+    }
+
+    /** Save first so a failed write leaves the running connection alone. */
+    public function change(string $name, string $action): void
+    {
+        $file = $this->source($name);
+        $active = isset($this->servers[$name]);
+        if (($action === 'enable' && $active) || ($action === 'disable' && !$active)) {
+            throw new \RuntimeException("{$name} is already {$action}d");
+        }
+        $server = $file->change($name, $action);
+        if ($server !== null) {
+            unset($this->disabled[$name]);
+            $this->add($server);
+            $this->start();
+            return;
+        }
+        if ($action === 'disable') {
+            $this->disabled[$name] = $file;
+        } elseif (!$active) {
+            unset($this->disabled[$name]);
+        }
+        if ($active) {
+            $connection = $this->drop($name);
+            unset($this->servers[$name], $this->auths[$name]);
+            $connection?->close();
+        }
     }
 
     /**
@@ -121,7 +165,7 @@ final class Manager
         $this->closed = true;
         $closing = [];
         foreach (array_keys($this->servers) as $name) {
-            $connection = $this->drop($name);
+            $connection = $this->drop((string) $name);
             if ($connection !== null) {
                 $closing[] = Task::spawn(EventLoop::current(), static fn () => $connection->close());
             }
@@ -208,6 +252,9 @@ final class Manager
 
     private function connect(string $name): void
     {
+        if ($this->closed || ($this->servers[$name]['status'] ?? null) !== 'connecting') {
+            return;
+        }
         $server = $this->servers[$name]['server'];
         $transport = $server->type === 'http'
             ? new HttpTransport($server, $this->http, $this->timeout, $this->auth($name))
@@ -222,7 +269,7 @@ final class Manager
                 fn () => Task::spawn(EventLoop::current(), fn () => $this->list($name, $connection)),
                 function (string $why) use ($name, $connection, $refused): void {
                     // Lost while starting, the failure to start says so; lost once up, it is connected again.
-                    if (!$this->closed && $this->servers[$name]['connection'] === $connection && $this->servers[$name]['status'] === 'connected') {
+                    if (!$this->closed && ($this->servers[$name]['connection'] ?? null) === $connection && $this->servers[$name]['status'] === 'connected') {
                         $this->servers[$name]['tools'] = [];
                         if ($refused()) {
                             $this->set($name, 'login', 'needs login');
@@ -237,11 +284,17 @@ final class Manager
                 $this->startup,
             );
             $this->list($name, $connection);
+            if (($this->servers[$name]['connection'] ?? null) !== $connection) {
+                return;
+            }
             $this->servers[$name]['since'] = microtime(true);
             $this->set($name, 'connected');
         } catch (\Throwable $error) {
-            if (!$this->closed && $this->servers[$name]['connection'] === $connection) {
+            if (!$this->closed && ($this->servers[$name]['connection'] ?? null) === $connection) {
                 $connection->close();
+                if (($this->servers[$name]['connection'] ?? null) !== $connection) {
+                    return;
+                }
                 $this->servers[$name]['tools'] = [];
                 if ($refused()) {
                     $this->set($name, 'login', 'needs login');
@@ -298,13 +351,15 @@ final class Manager
         foreach ($connection->tools($this->startup) as $tool) {
             $tools[] = new McpTool($name, $tool, $connection, $this->timeout);
         }
-        $this->servers[$name]['tools'] = $tools;
+        if (($this->servers[$name]['connection'] ?? null) === $connection) {
+            $this->servers[$name]['tools'] = $tools;
+        }
     }
 
     private function set(string $name, string $status, string $error = ''): void
     {
-        if ($this->servers[$name]['status'] === $status && $this->servers[$name]['error'] === $error) {
-            return; // told once: a server refused is seen both as gone and as failing to start
+        if (!isset($this->servers[$name]) || ($this->servers[$name]['status'] === $status && $this->servers[$name]['error'] === $error)) {
+            return; // A late notification must not revive a removed server.
         }
         $this->servers[$name]['status'] = $status;
         $this->servers[$name]['error'] = $error;

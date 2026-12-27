@@ -153,6 +153,7 @@ final class Doctor
             foreach ($manager?->status() ?? [] as $server) {
                 $rows[] = match ($server['status']) {
                     'connected' => ['✓', 'mcp', "{$server['name']} · {$server['tools']} " . ($server['tools'] === 1 ? 'tool' : 'tools'), ''],
+                    'disabled' => ['·', 'mcp', "{$server['name']} · disabled", ''],
                     'login' => ['○', 'mcp', "{$server['name']} · needs login", "/mcp login {$server['name']}"],
                     'connecting' => ['✗', 'mcp', "{$server['name']} · did not start in " . (int) $config->get('mcp.startup_timeout') . ' s', ''],
                     default => ['✗', 'mcp', "{$server['name']} · " . self::short((string) preg_replace('/^the server is gone:\s*/', '', $server['error'])), ""],

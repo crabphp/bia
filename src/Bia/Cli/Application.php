@@ -84,7 +84,7 @@ use Crab\HttpClient\Client;
  */
 final class Application
 {
-    public const VERSION = '0.1.20';
+    public const VERSION = '0.1.21';
 
     /**
      * @param list<string> $arguments
@@ -990,7 +990,8 @@ final class Application
     private static function mcp(Config $config, ProcessRunner $runner, Client $http, string $root, ?string $extra = null): array
     {
         $environment = getenv();
-        $user = Server::load($config->configDirectory() . '/mcp.json', false, $environment);
+        $user = Server::load($config->configDirectory() . '/mcp.json', false, $environment, editable: true);
+        $disabled = $user['disabled'];
         // Servers the program that started Bia gives it, as a gateway its own tools: trusted as the user's are.
         if ($extra !== null) {
             $given = Server::load($extra, false, $environment);
@@ -1002,13 +1003,14 @@ final class Application
             $user = ['servers' => [...$user['servers'], ...$plugin['servers']], 'errors' => [...$user['errors'], ...$plugin['errors']]];
         }
         $projectFile = $root . '/.mcp.json';
-        $project = Server::load($projectFile, true, $environment);
+        $project = Server::load($projectFile, true, $environment, editable: true);
+        $disabled += $project['disabled'];
         $trust = new Trust(dirname($config->databasePath()) . '/mcp-trust.json');
         $trusted = $project['servers'] !== [] && $trust->trusted($projectFile);
         $servers = [...$user['servers'], ...($trusted ? $project['servers'] : [])];
         $manager = null;
-        if ($servers !== [] || $project['servers'] !== []) {
-            $manager = new Manager($runner, $http, $root, self::VERSION, (float) $config->get('mcp.timeout'), (float) $config->get('mcp.startup_timeout'), new AuthStore(dirname($config->databasePath()) . '/mcp-auth.json'));
+        if ($servers !== [] || $project['servers'] !== [] || $disabled !== []) {
+            $manager = new Manager($runner, $http, $root, self::VERSION, (float) $config->get('mcp.timeout'), (float) $config->get('mcp.startup_timeout'), new AuthStore(dirname($config->databasePath()) . '/mcp-auth.json'), disabled: $disabled);
             foreach ($servers as $server) {
                 $manager->add($server);
             }

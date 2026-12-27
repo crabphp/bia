@@ -34,24 +34,37 @@ final readonly class Server
         public array $headers = [],
         public bool $project = false,
         public array $oauth = [],
+        public ?ServerFile $source = null,
     ) {}
 
     /**
      * The servers in an `mcp.json` file, and what was wrong with any that could not be read.
      *
      * @param array<string, string> $environment Where `${VAR}` is looked up.
-     * @return array{servers: list<self>, errors: list<string>}
+     * @return array{servers: list<self>, errors: list<string>, disabled: array<string, ServerFile>}
      */
-    public static function load(string $path, bool $project, array $environment): array
+    public static function load(string $path, bool $project, array $environment, bool $editable = false): array
     {
         if (!is_file($path)) {
-            return ['servers' => [], 'errors' => []];
+            return ['servers' => [], 'errors' => [], 'disabled' => []];
         }
-        $data = json_decode((string) file_get_contents($path), true);
+        $json = (string) file_get_contents($path);
+        $source = $editable ? new ServerFile($path, $project, $json) : null;
+        return self::parse($json, $path, $project, $environment, $source);
+    }
+
+    /**
+     * @param array<string, string> $environment
+     * @return array{servers: list<self>, errors: list<string>, disabled: array<string, ServerFile>}
+     */
+    public static function parse(string $json, string $path, bool $project, array $environment, ?ServerFile $source): array
+    {
+        $data = json_decode($json, true);
         if (!is_array($data)) {
-            return ['servers' => [], 'errors' => [basename($path) . ' is not valid JSON']];
+            return ['servers' => [], 'errors' => [basename($path) . ' is not valid JSON'], 'disabled' => []];
         }
         $servers = [];
+        $disabled = [];
         $errors = [];
         foreach ((array) ($data['mcpServers'] ?? []) as $name => $entry) {
             $name = (string) $name;
@@ -60,6 +73,9 @@ final readonly class Server
                 continue;
             }
             if (($entry['disabled'] ?? false) === true) {
+                if ($source !== null) {
+                    $disabled[$name] = $source;
+                }
                 continue;
             }
             $expand = static fn (mixed $value): string => self::expand((string) $value, $environment);
@@ -76,6 +92,7 @@ final readonly class Server
                     array_values(array_map($expand, (array) ($entry['args'] ?? []))),
                     array_map($expand, array_filter((array) ($entry['env'] ?? []), 'is_scalar')),
                     project: $project,
+                    source: $source,
                 );
             } elseif ($type === 'http' && preg_match('#^https?://#', $url) === 1) {
                 $oauth = is_array($entry['oauth'] ?? null) ? $entry['oauth'] : [];
@@ -85,6 +102,7 @@ final readonly class Server
                     url: $url,
                     headers: array_map($expand, array_filter((array) ($entry['headers'] ?? []), 'is_scalar')),
                     project: $project,
+                    source: $source,
                     oauth: array_filter([
                         'clientId' => isset($oauth['clientId']) ? $expand($oauth['clientId']) : null,
                         'clientSecret' => isset($oauth['clientSecret']) ? $expand($oauth['clientSecret']) : null,
@@ -98,7 +116,7 @@ final readonly class Server
                 $errors[] = "{$name}: needs a command, or an http(s) url";
             }
         }
-        return ['servers' => $servers, 'errors' => $errors];
+        return ['servers' => $servers, 'errors' => $errors, 'disabled' => $disabled];
     }
 
     /**
